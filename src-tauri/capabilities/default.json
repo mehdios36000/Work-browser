@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Capabilities restricted to the browser chrome UI webview",
+  "webviews": ["chrome"],
+  "permissions": [
+    "core:default"
+  ]
+}

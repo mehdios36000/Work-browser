@@ -1,0 +1,689 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Work Browser</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="chrome-header">
+        <div class="tab-strip">
+          <div id="workspace-switcher" class="workspace-switcher" aria-label="Workspaces"></div>
+          <div class="strip-divider"></div>
+          <div id="tab-list" class="tab-list" role="tablist"></div>
+          <button id="btn-new-tab" class="icon-btn new-tab-btn" title="New Tab (⌘T)" aria-label="New Tab">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <button id="btn-private-tab" class="icon-btn new-tab-btn private-tab-btn" title="New Private Ephemeral Tab — non-persistent container (⌘⇧N)" aria-label="New Private Tab">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/><line x1="3" y1="3" x2="21" y2="21"/></svg>
+          </button>
+          <div class="strip-spacer"></div>
+          <div id="audio-pill" class="audio-pill hidden" title="Background Audio Controller">
+            <span class="audio-eq" aria-hidden="true"><i></i><i></i><i></i></span>
+            <button id="audio-pill-title" class="audio-pill-title" type="button" title="Jump to audio tab">Audio</button>
+            <button id="btn-audio-toggle" class="audio-ctrl-btn" type="button" title="Play / Pause" aria-label="Play or Pause">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="4" width="4" height="16" rx="1"/><polygon points="13 4 21 12 13 20"/></svg>
+            </button>
+            <button id="btn-audio-skip" class="audio-ctrl-btn" type="button" title="Skip +15s" aria-label="Skip forward">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><polygon points="4 5 13 12 4 19"/><polygon points="13 5 22 12 13 19"/></svg>
+            </button>
+            <button id="btn-audio-mute" class="audio-ctrl-btn" type="button" title="Mute audio tab" aria-label="Mute">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+            </button>
+          </div>
+          <button id="focus-pill" class="focus-pill" type="button" title="Start 25m Focus / Pomodoro timer (right-click for 50m · blocks distractions)">
+            <span class="focus-dot"></span>
+            <span id="focus-pill-text">Focus</span>
+          </button>
+          <div id="ram-pill" class="ram-pill" title="Active WebViews and macOS available memory">
+            <span class="ram-dot"></span>
+            <span id="ram-pill-text">0/3 awake</span>
+          </div>
+          <button id="btn-sleep-all" class="sleep-all-btn" title="Sleep all inactive tabs now (⌘⇧S)">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            <span id="sleep-all-label">Sleep Idle</span>
+          </button>
+        </div>
+
+        <div class="toolbar">
+          <div class="nav-buttons">
+            <button id="btn-back" class="icon-btn" title="Back (⌘[)" aria-label="Back">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+            </button>
+            <button id="btn-forward" class="icon-btn" title="Forward (⌘])" aria-label="Forward">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+            </button>
+            <button id="btn-reload" class="icon-btn" title="Reload (⌘R)" aria-label="Reload">
+              <svg id="icon-reload" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+            </button>
+            <button id="btn-home" class="icon-btn" title="Quick Launch Home" aria-label="Home">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
+            </button>
+          </div>
+
+          <form id="omnibox-form" class="omnibox-form">
+            <span id="omnibox-private-badge" class="omnibox-private-badge hidden">Private</span>
+            <span id="omnibox-lock" class="omnibox-icon" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            </span>
+            <input
+              id="omnibox-input"
+              class="omnibox-input"
+              type="text"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+              placeholder="Search or enter URL (⌘K · ⌥+Click links to Peek)"
+            />
+            <button id="speed-pill" class="speed-pill hidden" type="button" title="Video Speed (click to cycle 1×–2.5× · right-click to reset · ⌘⌥[ / ⌘⌥])">1×</button>
+            <button id="zoom-pill" class="zoom-pill hidden" type="button" title="Reset page zoom to 100% (⌘0 · ⌘+ / ⌘-)">100%</button>
+            <button id="btn-bookmark" class="omnibox-mini-btn hidden" type="button" title="Bookmark this page (⌘D)" aria-label="Bookmark page">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+            </button>
+            <button id="btn-reader" class="omnibox-mini-btn hidden" type="button" title="Reader Mode — clean article view (⌘⇧R)" aria-label="Reader Mode">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            </button>
+            <button id="btn-dark-mode" class="omnibox-mini-btn hidden" type="button" title="Per-Site Dark Mode — smart invert for bright docs/wikis (⌘⇧D)" aria-label="Per-Site Dark Mode">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3v18a9 9 0 0 0 0-18z" fill="currentColor"/></svg>
+            </button>
+          </form>
+
+          <div id="focus-blocked-chip" class="focus-blocked-chip hidden">
+            <span id="focus-blocked-text" class="popup-chip-text">Blocked during Focus</span>
+            <button id="btn-focus-notice-dismiss" class="popup-chip-dismiss" type="button" aria-label="Dismiss">×</button>
+          </div>
+
+          <div id="download-chip" class="download-chip hidden">
+            <span id="download-chip-icon" class="download-icon">↓</span>
+            <span id="download-chip-text" class="popup-chip-text">Downloading…</span>
+            <button id="btn-dl-open" class="dl-chip-action" type="button">Open</button>
+            <button id="btn-dl-finder" class="dl-chip-action" type="button" title="Reveal in Finder">Finder</button>
+            <button id="btn-dl-dismiss" class="dl-chip-dismiss" type="button" aria-label="Dismiss">×</button>
+          </div>
+
+          <div id="popup-chip" class="popup-chip hidden">
+            <span id="popup-chip-text" class="popup-chip-text">Blocked popup</span>
+            <button id="btn-popup-allow" class="popup-chip-action" type="button">Open</button>
+            <button id="btn-popup-dismiss" class="popup-chip-dismiss" type="button" aria-label="Dismiss">×</button>
+          </div>
+
+          <div id="split-controls" class="split-controls hidden">
+            <span class="split-controls-label">Split</span>
+            <button id="btn-split-swap" class="split-ctrl-btn" type="button" title="Swap left &amp; right panes">⇄</button>
+            <button id="btn-split-close" class="split-ctrl-btn close" type="button" title="Close Split View (⌘⇧\)">×</button>
+          </div>
+
+          <div id="bw-mode-bar" class="bw-mode-bar hidden">
+            <button id="btn-bw-mode-vault" class="bw-mode-btn" type="button" title="Side-by-side Bitwarden Web Vault (stays logged in when hidden)">Vault</button>
+            <button id="btn-bw-mode-cli" class="bw-mode-btn" type="button" title="1-Click Bitwarden CLI Autofill">Autofill</button>
+            <button id="btn-bw-mode-wide" class="bw-mode-btn" type="button" title="Toggle wide Bitwarden drawer">⤢</button>
+            <button id="btn-bw-mode-sleep" class="bw-mode-btn" type="button" title="Unload Bitwarden WebView to free RAM (requires re-login)">☾</button>
+            <button id="btn-bw-mode-close" class="bw-mode-close" type="button" title="Hide Bitwarden (stays logged in)" aria-label="Hide Bitwarden">×</button>
+          </div>
+
+          <div class="toolbar-right">
+            <button id="btn-palette" class="kbd-trigger-btn" type="button" title="Command Palette — search tabs, spaces, history &amp; actions (⌘K)">
+              <span>⌘K</span>
+            </button>
+            <button id="btn-split" class="icon-btn" type="button" title="Split View side-by-side (⌘⇧\ · or ⌥+Click any tab)" aria-label="Split View">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+            </button>
+            <button id="btn-pip" class="icon-btn" title="Picture-in-Picture (⌘⇧P)" aria-label="Picture-in-Picture">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="15" rx="2"/><rect x="12" y="11" width="8" height="6" rx="1" fill="currentColor" fill-opacity="0.25"/></svg>
+            </button>
+            <button id="btn-shield" class="shield-btn" title="Built-in AdBlock & Popup Shield">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              <span id="shield-count" class="shield-count">0</span>
+            </button>
+            <button id="btn-yt-block" class="pill-toggle-btn" title="Toggle YouTube AdBlock">
+              <span>YT</span>
+            </button>
+            <button id="btn-bitwarden" class="icon-btn bw-toolbar-btn" title="Bitwarden Vault & Autofill (⌘⇧B)" aria-label="Bitwarden">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
+            </button>
+            <button id="btn-google" class="google-btn" title="Sign in to your Google Account" aria-label="Google Account">
+              <span class="google-letter">G</span>
+              <span id="google-status-dot" class="google-dot"></span>
+            </button>
+            <button id="btn-settings" class="icon-btn" title="Memory Saver, AdBlock & Preferences" aria-label="Settings">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            </button>
+          </div>
+        </div>
+        <!-- Omnibox Autocomplete Strip (36px when typing) -->
+        <div id="omnibox-bar" class="subbar omnibox-bar hidden" role="listbox" aria-label="Address bar suggestions">
+          <div id="omnibox-suggestions" class="omnibox-suggestions"></div>
+        </div>
+
+        <!-- Find in Page Bar (36px when ⌘F is open) -->
+        <div id="find-bar" class="subbar find-bar hidden">
+          <span class="find-icon" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          </span>
+          <input
+            id="find-input"
+            class="find-input"
+            type="text"
+            placeholder="Find in page… (Enter for next, Shift+Enter for previous)"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <span id="find-count" class="find-count">0 / 0</span>
+          <button id="btn-find-prev" class="icon-btn find-nav-btn" type="button" title="Previous match (⌘⇧G)" aria-label="Previous match">▲</button>
+          <button id="btn-find-next" class="icon-btn find-nav-btn" type="button" title="Next match (⌘G)" aria-label="Next match">▼</button>
+          <button id="btn-find-close" class="icon-btn find-nav-btn" type="button" title="Close Find (Esc)" aria-label="Close Find">✕</button>
+        </div>
+
+        <!-- Bookmarks Bar (28px when toggled via ⌘⇧O) -->
+        <div id="bookmarks-bar" class="bookmarks-bar hidden" aria-label="Bookmarks bar">
+          <div id="bookmarks-bar-items" class="bookmarks-bar-items"></div>
+        </div>
+
+        <div id="loading-bar" class="loading-bar"></div>
+      </header>
+
+      <!-- Floating Tab Context Menu (expands chrome height while open so never clipped) -->
+      <div id="tab-context-backdrop" class="ctx-backdrop hidden"></div>
+      <div id="tab-context-menu" class="tab-context-menu hidden" role="menu"></div>
+
+      <!-- Toast Notification Chip -->
+      <div id="toast-chip" class="toast-chip hidden" role="status" aria-live="polite"></div>
+
+      <!-- Split View Backing Layer (exposes draggable 6px divider & non-web half panes) -->
+      <div id="split-layer" class="split-layer hidden">
+        <div id="split-pane-left" class="split-pane-placeholder hidden"></div>
+        <div id="split-divider" class="split-divider" title="Drag to resize split · Double-click for 50/50">
+          <span class="split-divider-grip"></span>
+        </div>
+        <div id="split-pane-right" class="split-pane-placeholder hidden"></div>
+      </div>
+
+      <!-- Hover Peek / Little Arc Floating Popover Backdrop & Header Frame -->
+      <div id="peek-layer" class="peek-layer hidden">
+        <div id="peek-card" class="peek-card">
+          <div class="peek-header">
+            <div class="peek-meta">
+              <span class="peek-badge">Peek</span>
+              <span id="peek-title" class="peek-title">Preview</span>
+              <span id="peek-host" class="peek-host"></span>
+            </div>
+            <div class="peek-actions">
+              <button id="btn-peek-promote" class="peek-btn primary" type="button" title="Promote this preview into a real tab">Promote to Tab ↗</button>
+              <button id="btn-peek-split" class="peek-btn" type="button" title="Open side-by-side in Split View">Split ◫</button>
+              <button id="btn-peek-close" class="peek-btn close" type="button" title="Close Peek (Esc)">✕</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <main id="viewport-surface" class="viewport-surface hidden">
+        <!-- New Tab / Quick Launch View -->
+        <section id="view-newtab" class="surface-view hidden">
+          <div class="newtab-container">
+            <div class="brand-header">
+              <div id="newtab-clock" class="newtab-clock"></div>
+              <h1 id="newtab-greeting">Work Browser</h1>
+            </div>
+
+            <form id="newtab-search-form" class="newtab-search-form">
+              <svg class="newtab-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input
+                id="newtab-search-input"
+                type="text"
+                placeholder="Search or enter address…"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button type="submit">Go</button>
+            </form>
+
+            <div class="section-head">
+              <h2>Quick Launch</h2>
+              <button id="btn-toggle-add-link" class="text-btn" type="button">+ Add</button>
+            </div>
+
+            <form id="add-link-form" class="add-link-form hidden">
+              <input id="add-link-title" type="text" placeholder="Name (e.g. Gmail, Docs)" required />
+              <input id="add-link-url" type="text" placeholder="URL (e.g. https://...)" required />
+              <button type="submit">Save</button>
+            </form>
+
+            <div id="quick-links-grid" class="quick-links-grid"></div>
+
+            <div class="stats-row" id="newtab-stats"></div>
+          </div>
+        </section>
+
+        <!-- Command Palette Overlay (⌘K) -->
+        <section id="view-palette" class="surface-view palette-surface hidden">
+          <div class="palette-modal">
+            <div class="palette-input-row">
+              <span class="palette-search-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              </span>
+              <input
+                id="palette-input"
+                class="palette-input"
+                type="text"
+                placeholder="Search tabs, workspaces, history, quick links, or actions…"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <kbd class="palette-esc">ESC</kbd>
+            </div>
+            <div id="palette-list" class="palette-list" role="listbox"></div>
+            <div class="palette-footer">
+              <span><kbd>↑↓</kbd> Navigate</span>
+              <span><kbd>↵</kbd> Run / Open</span>
+              <span><kbd>⌥↵</kbd> Split View</span>
+              <span>Type a URL or search query to jump right in</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Sleeping Active Tab View -->
+        <section id="view-sleeping" class="surface-view hidden">
+          <div class="sleeping-card">
+            <div class="sleeping-moon">☾</div>
+            <h2 id="sleeping-title">Tab is asleep</h2>
+            <p id="sleeping-url" class="sleeping-url"></p>
+            <p class="sleeping-desc">Its WKWebView process has been destroyed so macOS reclaimed its RAM. Your logins and cookies stay saved.</p>
+            <button id="btn-wake-active" class="primary-btn" type="button">Wake Tab</button>
+          </div>
+        </section>
+
+        <!-- Bitwarden Hybrid Autofill Overlay -->
+        <section id="view-bitwarden" class="surface-view hidden">
+          <div class="settings-panel bw-panel">
+            <div class="settings-header">
+              <div>
+                <div class="bw-title-row">
+                  <span class="bw-logo-badge">BW</span>
+                  <h2>Bitwarden Autofill</h2>
+                  <span id="bw-status-pill" class="bw-status-pill">Checking...</span>
+                </div>
+                <p id="bw-subtitle">Match logins to your active tab and autofill in 1 click, or use the side-by-side Web Vault.</p>
+              </div>
+              <div class="bw-header-actions">
+                <button id="btn-bw-open-webvault" class="secondary-btn" type="button">Web Vault Drawer</button>
+                <button id="btn-close-bw" class="icon-btn" type="button" aria-label="Close Bitwarden">✕</button>
+              </div>
+            </div>
+
+            <div id="bw-message" class="bw-message hidden"></div>
+
+            <!-- Missing CLI State -->
+            <div id="bw-view-missing" class="bw-section hidden">
+              <div class="bw-info-card">
+                <h3>Want 1-click extension-style autofill?</h3>
+                <p>Install the official Bitwarden CLI so Work Browser can match logins to the current tab and autofill passwords directly into forms (keeping sessions in memory only):</p>
+                <div class="bw-code-row">
+                  <code>brew install bitwarden-cli</code>
+                  <button id="btn-bw-refresh" class="secondary-btn" type="button">Check Again</button>
+                </div>
+              </div>
+              <div class="bw-fallback-row">
+                <span>Or start using Bitwarden right now with zero installs:</span>
+                <button id="btn-bw-missing-vault" class="primary-btn" type="button">Open Bitwarden Web Vault Side-by-Side</button>
+              </div>
+            </div>
+
+            <!-- Unauthenticated CLI State -->
+            <form id="bw-login-form" class="bw-section settings-form hidden">
+              <div class="setting-row vertical">
+                <label for="bw-login-email">Bitwarden Email</label>
+                <input id="bw-login-email" type="email" placeholder="you@example.com" required />
+              </div>
+              <div class="setting-row vertical">
+                <label for="bw-login-pass">Master Password</label>
+                <input id="bw-login-pass" type="password" placeholder="Master password" required />
+              </div>
+              <div class="bw-two-col">
+                <div class="setting-row vertical">
+                  <label for="bw-login-code">2FA Authenticator Code (optional)</label>
+                  <input id="bw-login-code" type="text" placeholder="6-digit code" autocomplete="off" />
+                </div>
+                <div class="setting-row vertical">
+                  <label for="bw-login-server">Server URL</label>
+                  <input id="bw-login-server" type="text" placeholder="https://vault.bitwarden.com" />
+                </div>
+              </div>
+              <div class="settings-footer">
+                <button id="btn-bw-login-submit" type="submit" class="primary-btn">Log In &amp; Unlock</button>
+              </div>
+            </form>
+
+            <!-- Locked CLI State -->
+            <form id="bw-unlock-form" class="bw-section settings-form hidden">
+              <div class="bw-account-banner">
+                <span>Vault locked for <strong id="bw-locked-email">your account</strong></span>
+                <button id="btn-bw-touchid-unlock" type="button" class="touchid-btn hidden">Unlock with Touch ID</button>
+              </div>
+              <div class="setting-row vertical">
+                <label for="bw-unlock-pass">Master Password</label>
+                <input id="bw-unlock-pass" type="password" placeholder="Enter master password to unlock (memory-only)" required />
+              </div>
+              <div class="settings-footer">
+                <button id="btn-bw-unlock-submit" type="submit" class="primary-btn">Unlock Vault</button>
+              </div>
+            </form>
+
+            <!-- Unlocked CLI State -->
+            <div id="bw-view-unlocked" class="bw-section hidden">
+              <div class="bw-unlocked-bar">
+                <form id="bw-search-form" class="bw-search-form">
+                  <input id="bw-search-input" type="text" placeholder="Search vault (leave empty for active tab matches)..." autocomplete="off" />
+                  <button type="submit" class="secondary-btn">Search</button>
+                </form>
+                <button id="btn-bw-touchid-toggle" class="secondary-btn hidden" type="button" title="Save session in macOS Keychain behind Touch ID">Enable Touch ID</button>
+                <button id="btn-bw-sync" class="secondary-btn" type="button" title="Sync vault from Bitwarden">Sync</button>
+                <button id="btn-bw-lock" class="secondary-btn" type="button" title="Lock vault and clear session from RAM">Lock</button>
+              </div>
+              <div id="bw-context-note" class="bw-context-note"></div>
+              <div id="bw-items-list" class="bw-items-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Memory Saver, AdBlock & Preferences Overlay (macOS System Settings layout) -->
+        <section id="view-settings" class="surface-view hidden">
+          <div class="settings-panel settings-shell">
+            <aside class="settings-sidebar" aria-label="Settings sections">
+              <div class="settings-sidebar-title">Settings</div>
+              <button class="settings-nav-btn active" type="button" data-settings-tab="general">Memory &amp; General</button>
+              <button class="settings-nav-btn" type="button" data-settings-tab="privacy">Privacy &amp; AdBlock</button>
+              <button class="settings-nav-btn" type="button" data-settings-tab="accounts">Accounts &amp; Focus</button>
+              <button class="settings-nav-btn" type="button" data-settings-tab="import">Chrome Import</button>
+              <button class="settings-nav-btn" type="button" data-settings-tab="advanced">Userscripts &amp; Data</button>
+            </aside>
+
+            <div class="settings-main">
+              <div class="settings-header">
+                <div>
+                  <h2 id="settings-section-title">Memory &amp; General</h2>
+                  <p id="settings-section-sub">Configure tab sleeping, startup behavior, and bookmarks.</p>
+                </div>
+                <button id="btn-close-settings" class="icon-btn" type="button" aria-label="Close Settings">✕</button>
+              </div>
+
+              <form id="settings-form" class="settings-form">
+                <!-- General / Memory -->
+                <div class="settings-group" data-settings-group="general">
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-max-awake">Max Awake Web Tabs</label>
+                      <p class="setting-hint">Oldest inactive non-pinned tab sleeps and frees its WKWebView when exceeded.</p>
+                    </div>
+                    <div class="range-wrap">
+                      <input id="set-max-awake" type="range" min="1" max="10" step="1" />
+                      <span id="set-max-awake-val" class="range-val">3</span>
+                    </div>
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-idle-mins">Auto-Sleep Idle Tabs After</label>
+                      <p class="setting-hint">Inactive tabs unload automatically after this idle window.</p>
+                    </div>
+                    <select id="set-idle-mins">
+                      <option value="0">Disabled</option>
+                      <option value="1">1 minute</option>
+                      <option value="3">3 minutes</option>
+                      <option value="5">5 minutes</option>
+                      <option value="10">10 minutes</option>
+                      <option value="15">15 minutes</option>
+                      <option value="30">30 minutes</option>
+                    </select>
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-low-ram">Auto-Sleep on Low Mac RAM</label>
+                      <p class="setting-hint">Sleeps inactive tabs when available macOS RAM drops below this threshold.</p>
+                    </div>
+                    <select id="set-low-ram">
+                      <option value="0">Disabled</option>
+                      <option value="512">Below 512 MB</option>
+                      <option value="1024">Below 1.0 GB (Recommended)</option>
+                      <option value="1536">Below 1.5 GB</option>
+                      <option value="2048">Below 2.0 GB</option>
+                    </select>
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-sleep-startup">Sleep Restored Tabs on Startup</label>
+                      <p class="setting-hint">Only wake your active tab on launch; keep all other tabs asleep (0 MB).</p>
+                    </div>
+                    <input id="set-sleep-startup" type="checkbox" class="toggle" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-bg-sleeping">Open ⌘+Click Links as Sleeping Tabs</label>
+                      <p class="setting-hint">Background links stay at 0 MB RAM until you click them.</p>
+                    </div>
+                    <input id="set-bg-sleeping" type="checkbox" class="toggle" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-show-bookmarks">Show Bookmarks Bar</label>
+                      <p class="setting-hint">Compact 28px bar under the address bar (toggle anytime with ⌘⇧O · add with ⌘D).</p>
+                    </div>
+                    <input id="set-show-bookmarks" type="checkbox" class="toggle" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-search-engine">Default Search Engine</label>
+                      <p class="setting-hint">Used for plain search queries typed into the address bar.</p>
+                    </div>
+                    <select id="set-search-engine">
+                      <option value="google">Google</option>
+                      <option value="duckduckgo">DuckDuckGo</option>
+                      <option value="brave">Brave Search</option>
+                    </select>
+                  </div>
+
+                  <div class="setting-row vertical">
+                    <div>
+                      <label for="set-keep-awake">Keep-Awake Domains (comma-separated)</label>
+                      <p class="setting-hint">Tabs on these domains won't auto-sleep in the background.</p>
+                    </div>
+                    <input id="set-keep-awake" type="text" placeholder="chess.com, music.youtube.com" />
+                  </div>
+                </div>
+
+                <!-- Privacy & AdBlock -->
+                <div class="settings-group hidden" data-settings-group="privacy">
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-adblock">Built-in WebKit AdBlock</label>
+                      <p class="setting-hint">Native WKContentRuleList blocks ads and trackers at ~0 MB RAM.</p>
+                    </div>
+                    <input id="set-adblock" type="checkbox" class="toggle" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-yt-adblock">YouTube AdBlock</label>
+                      <p class="setting-hint">Strips YouTube player ad placements, feed/overlay ads &amp; auto-skips fallback ads.</p>
+                    </div>
+                    <input id="set-yt-adblock" type="checkbox" class="toggle" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-sponsorblock">YouTube SponsorBlock</label>
+                      <p class="setting-hint">Auto-skips sponsor reads, intros, self-promos &amp; reminders with Undo.</p>
+                    </div>
+                    <input id="set-sponsorblock" type="checkbox" class="toggle" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-yt-shorts">Hide YouTube Shorts</label>
+                      <p class="setting-hint">Removes Shorts shelves, sidebar links, promo banners &amp; endscreens.</p>
+                    </div>
+                    <input id="set-yt-shorts" type="checkbox" class="toggle" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-yt-home">Clean YouTube: Hide Home Feed</label>
+                      <p class="setting-hint">Hides the algorithmic Home grid on youtube.com.</p>
+                    </div>
+                    <input id="set-yt-home" type="checkbox" class="toggle" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-yt-comments">Clean YouTube: Hide Comments</label>
+                      <p class="setting-hint">Removes comment sections below YouTube videos.</p>
+                    </div>
+                    <input id="set-yt-comments" type="checkbox" class="toggle" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-yt-sidebar">Clean YouTube: Hide Recommendations Sidebar</label>
+                      <p class="setting-hint">Hides the Up Next recommendation sidebar on watch pages.</p>
+                    </div>
+                    <input id="set-yt-sidebar" type="checkbox" class="toggle" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-strip-trackers">URL Tracking Stripper</label>
+                      <p id="set-trackers-hint" class="setting-hint">Automatically strips ?utm_*, fbclid, gclid, si= before navigating.</p>
+                    </div>
+                    <input id="set-strip-trackers" type="checkbox" class="toggle" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-cookie-reject">Cookie Banner Auto-Reject</label>
+                      <p class="setting-hint">Automatically declines GDPR &amp; CMP cookie consent walls.</p>
+                    </div>
+                    <input id="set-cookie-reject" type="checkbox" class="toggle" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-popup-blocker">Strict Popup Blocker</label>
+                      <p class="setting-hint">Blocks cross-origin ad popups while allowing OAuth sign-in windows.</p>
+                    </div>
+                    <input id="set-popup-blocker" type="checkbox" class="toggle" />
+                  </div>
+                </div>
+
+                <!-- Accounts & Focus -->
+                <div class="settings-group hidden" data-settings-group="accounts">
+                  <div class="setting-row">
+                    <div>
+                      <label>Google Account</label>
+                      <p id="set-google-hint" class="setting-hint">Sign in to YouTube, Gmail, Drive &amp; OAuth popups. Sessions persist across tab sleeps.</p>
+                    </div>
+                    <button id="btn-settings-google" class="secondary-btn" type="button">Sign In / Manage</button>
+                  </div>
+
+                  <div class="setting-row vertical">
+                    <div>
+                      <label for="set-bw-url">Bitwarden Vault URL</label>
+                      <p class="setting-hint">Supports US, EU, or self-hosted Vaultwarden for the side-by-side drawer (⌘⇧B).</p>
+                    </div>
+                    <input id="set-bw-url" type="text" placeholder="https://vault.bitwarden.com" />
+                  </div>
+
+                  <div class="setting-row vertical">
+                    <div>
+                      <label for="set-focus-domains">Focus Mode Blocked Domains (comma-separated)</label>
+                      <p class="setting-hint">Blocked via WebKit Content Blocker and auto-slept during Focus sessions (⌘K → Focus).</p>
+                    </div>
+                    <input id="set-focus-domains" type="text" placeholder="youtube.com, reddit.com, x.com, chess.com" />
+                  </div>
+                </div>
+
+                <!-- Chrome Import -->
+                <div class="settings-group hidden" data-settings-group="import">
+                  <div class="setting-row vertical chrome-import-section">
+                    <div class="userscripts-head">
+                      <div>
+                        <label>Import from Chrome Profile</label>
+                        <p class="setting-hint">Bring over bookmarks, history, per-site zooms, search engine, top sites &amp; matching extension features.</p>
+                      </div>
+                      <button id="btn-chrome-refresh" class="secondary-btn mini" type="button">Rescan</button>
+                    </div>
+                    <div class="chrome-import-controls">
+                      <select id="chrome-profile-select">
+                        <option value="">Scanning Chrome profiles…</option>
+                      </select>
+                      <button id="btn-chrome-import" class="primary-btn mini" type="button">Import Profile</button>
+                    </div>
+                    <div class="chrome-import-checks">
+                      <label><input id="ci-bookmarks" type="checkbox" checked /> Bookmarks</label>
+                      <label><input id="ci-history" type="checkbox" checked /> History</label>
+                      <label><input id="ci-zooms" type="checkbox" checked /> Site Zooms</label>
+                      <label><input id="ci-search" type="checkbox" checked /> Search Engine</label>
+                      <label><input id="ci-quicklinks" type="checkbox" checked /> Top Sites</label>
+                      <label><input id="ci-extensions" type="checkbox" checked /> Map Extensions</label>
+                      <label><input id="ci-workspace" type="checkbox" /> New Isolated Workspace</label>
+                    </div>
+                    <p id="chrome-import-status" class="setting-hint"></p>
+                  </div>
+                </div>
+
+                <!-- Userscripts & Data -->
+                <div class="settings-group hidden" data-settings-group="advanced">
+                  <div class="setting-row vertical userscripts-section">
+                    <div class="userscripts-head">
+                      <div>
+                        <label>Custom Site CSS &amp; Userscripts</label>
+                        <p class="setting-hint">Per-domain .css / .js files injected natively with zero extension overhead.</p>
+                      </div>
+                      <div class="userscripts-btns">
+                        <button id="btn-us-folder" class="secondary-btn mini" type="button">Open Folder</button>
+                        <button id="btn-us-reload" class="secondary-btn mini" type="button">Reload</button>
+                      </div>
+                    </div>
+                    <div id="userscripts-list" class="userscripts-list"></div>
+                    <div class="us-editor">
+                      <div class="us-editor-row">
+                        <input id="us-domain" type="text" placeholder="Domain (e.g. github.com or global)" />
+                        <select id="us-kind">
+                          <option value="css">CSS</option>
+                          <option value="js">JS</option>
+                        </select>
+                        <button id="btn-us-save" class="primary-btn mini" type="button">Add Snippet</button>
+                      </div>
+                      <textarea id="us-code" rows="4" placeholder="body { font-size: 15px !important; }"></textarea>
+                    </div>
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label>Local Browsing History</label>
+                      <p class="setting-hint">Stored locally for instant offline omnibox &amp; ⌘K autocomplete.</p>
+                    </div>
+                    <button id="btn-clear-history" class="secondary-btn" type="button">Clear History</button>
+                  </div>
+                </div>
+
+                <div class="settings-footer">
+                  <button id="btn-cancel-settings" class="secondary-btn" type="button">Cancel</button>
+                  <button type="submit" class="primary-btn">Save &amp; Apply</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

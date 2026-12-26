@@ -1,0 +1,28 @@
+# Dependencies & build output
+node_modules/
+dist/
+.vite/
+*.local
+
+# Rust / Tauri build artifacts
+src-tauri/target/
+src-tauri/gen/schemas/
+*.dmg
+*.app
+
+# macOS metadata
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+
+# Editor & logs
+.vscode/
+.idea/
+*.swp
+*.swo
+*.log
+
+# Environment files
+.env
+.env.*

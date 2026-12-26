@@ -4,9 +4,15 @@ An ultra-lightweight native macOS browser built with **Tauri v2** and system **W
 
 ## Download
 
-- **[Download Work-Browser-macos-arm64.dmg](https://github.com/mehdios36000/Work-browser/releases/latest/download/Work-Browser-macos-arm64.dmg)** (macOS installer)
-- **[Download Work-Browser-macos-arm64.zip](https://github.com/mehdios36000/Work-browser/releases/latest/download/Work-Browser-macos-arm64.zip)** (`Work Browser.app`)
-- Or browse all versions on the [Releases](https://github.com/mehdios36000/Work-browser/releases) tab.
+**Apple Silicon (M1 / M2 / M3 / M4)**
+- [Work-Browser-macos-arm64.dmg](https://github.com/mehdios36000/Work-browser/releases/latest/download/Work-Browser-macos-arm64.dmg) (installer)
+- [Work-Browser-macos-arm64.zip](https://github.com/mehdios36000/Work-browser/releases/latest/download/Work-Browser-macos-arm64.zip) (`Work Browser.app`)
+
+**Intel Mac (x64)**
+- [Work-Browser-macos-x64.dmg](https://github.com/mehdios36000/Work-browser/releases/latest/download/Work-Browser-macos-x64.dmg) (installer)
+- [Work-Browser-macos-x64.zip](https://github.com/mehdios36000/Work-browser/releases/latest/download/Work-Browser-macos-x64.zip) (`Work Browser.app`)
+
+Or browse all versions on the [Releases](https://github.com/mehdios36000/Work-browser/releases) tab.
 
 ## Features
 

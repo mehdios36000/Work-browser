@@ -41,11 +41,12 @@ jobs:
       - name: Build Tauri macOS app bundle
         run: pnpm tauri build
 
-      - name: Package Work Browser.app into zip
+      - name: Package Work Browser.app into zip and dmg
         run: |
           ditto -c -k --sequesterRsrc --keepParent \
             "src-tauri/target/release/bundle/macos/Work Browser.app" \
             "Work-Browser-macos-arm64.zip"
+          cp src-tauri/target/release/bundle/dmg/*.dmg "Work-Browser-macos-arm64.dmg"
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -53,4 +54,6 @@ jobs:
         with:
           name: "Work Browser ${{ github.ref_name }}"
           generate_release_notes: true
-          files: Work-Browser-macos-arm64.zip
+          files: |
+            Work-Browser-macos-arm64.dmg
+            Work-Browser-macos-arm64.zip

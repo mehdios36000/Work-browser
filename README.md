@@ -14,6 +14,8 @@ An ultra-lightweight native macOS browser built with **Tauri v2** and system **W
 
 Or browse all versions on the [Releases](https://github.com/mehdios36000/Work-browser/releases) tab.
 
+> **macOS Keychain note:** Prebuilt releases are currently unsigned (no paid Apple Developer ID yet). On sites that persist Web Crypto keys (e.g. WhatsApp Web), macOS may prompt for `"Work Browser WebCrypto Master Key"` — click **Always Allow**, or build a locally signed app with `pnpm sign:setup && pnpm build:install` (see [Local Code Signing](#local-code-signing-fixes-keychain-prompts)).
+
 ## Features
 
 - **Aggressive Tab Sleeping (with zero friction)**
@@ -88,6 +90,23 @@ pnpm tauri build
 
 The built macOS app bundle is output to:
 `src-tauri/target/release/bundle/macos/Work Browser.app`
+
+### Local Code Signing (Fixes Keychain Prompts)
+
+Unsigned/ad-hoc builds get a new hash every time, which causes macOS to repeatedly prompt for `"Work Browser WebCrypto Master Key"` on pages like WhatsApp Web. Create a free local self-signed signing certificate once and build with it:
+
+```bash
+# One-time setup: generates and trusts "Work Browser Local Dev" in your login keychain
+pnpm sign:setup
+
+# Build signed app (without installing)
+pnpm build:local
+
+# Build signed app and install to /Applications/Work Browser.app
+pnpm build:install
+```
+
+After switching to the signed build, if macOS prompts once for an existing `"Work Browser WebCrypto Master Key"`, click **Always Allow** — it will persist across future signed rebuilds.
 
 Run backend unit tests with:
 

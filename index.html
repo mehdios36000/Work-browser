@@ -110,6 +110,12 @@
             <button id="btn-popup-dismiss" class="popup-chip-dismiss" type="button" aria-label="Dismiss">×</button>
           </div>
 
+          <div id="protocol-chip" class="popup-chip hidden">
+            <span id="protocol-chip-text" class="popup-chip-text">Open in external app?</span>
+            <button id="btn-protocol-allow" class="popup-chip-action" type="button">Open</button>
+            <button id="btn-protocol-dismiss" class="popup-chip-dismiss" type="button" aria-label="Dismiss">×</button>
+          </div>
+
           <div id="split-controls" class="split-controls hidden">
             <span class="split-controls-label">Split</span>
             <button id="btn-split-swap" class="split-ctrl-btn" type="button" title="Swap left &amp; right panes">⇄</button>
@@ -504,8 +510,12 @@
                     <div>
                       <label for="set-adblock">Built-in WebKit AdBlock</label>
                       <p class="setting-hint">Native WKContentRuleList blocks ads and trackers at ~0 MB RAM.</p>
+                      <p id="adblock-update-status" class="setting-hint"></p>
                     </div>
-                    <input id="set-adblock" type="checkbox" class="toggle" />
+                    <div class="userscripts-btns">
+                      <button id="btn-update-adblock" class="secondary-btn mini" type="button">Update Filters</button>
+                      <input id="set-adblock" type="checkbox" class="toggle" />
+                    </div>
                   </div>
 
                   <div class="setting-row">
@@ -670,6 +680,14 @@
                       <p class="setting-hint">Stored locally for instant offline omnibox &amp; ⌘K autocomplete.</p>
                     </div>
                     <button id="btn-clear-history" class="secondary-btn" type="button">Clear History</button>
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label>Software Updates</label>
+                      <p id="update-check-status" class="setting-hint">Checks GitHub Releases for newer versions of Work Browser.</p>
+                    </div>
+                    <button id="btn-check-updates" class="secondary-btn" type="button">Check for Updates</button>
                   </div>
                 </div>
 

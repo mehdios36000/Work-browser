@@ -1,11 +1,111 @@
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 pub const GENERAL_ADBLOCK_ID: &str = "com.mework.workbrowser.adblock.general.v1";
 pub const YOUTUBE_ADBLOCK_ID: &str = "com.mework.workbrowser.adblock.youtube.v1";
+const MAX_EXTRA_ADBLOCK_HOSTS: usize = 2500;
+const PETER_LOWE_HOSTS_URL: &str =
+    "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext";
+
+/// Parses a standard hosts file (`127.0.0.1 host` or `0.0.0.0 host`) into clean lowercase hostnames.
+pub fn parse_hosts_list(raw: &str, max_hosts: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for line in raw.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        let host = if first == "127.0.0.1" || first == "0.0.0.0" {
+            match parts.next() {
+                Some(h) => h,
+                None => continue,
+            }
+        } else {
+            continue;
+        };
+        let h = host.trim().to_ascii_lowercase();
+        if h.is_empty()
+            || h == "localhost"
+            || h == "localhost.localdomain"
+            || h == "local"
+            || !h.contains('.')
+            || h.len() > 253
+            || !h
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        {
+            continue;
+        }
+        if seen.insert(h.clone()) {
+            out.push(h);
+            if out.len() >= max_hosts {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn adblock_hosts_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    let dir = app.path().app_data_dir().ok()?;
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir.join("adblock_hosts.txt"))
+}
+
+pub fn load_cached_extra_hosts(app: &AppHandle) -> Vec<String> {
+    let Some(path) = adblock_hosts_path(app) else {
+        return Vec::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty() && l.contains('.'))
+        .take(MAX_EXTRA_ADBLOCK_HOSTS)
+        .collect()
+}
+
+pub fn update_adblock_host_list(app: &AppHandle) -> Result<usize, String> {
+    let output = std::process::Command::new("/usr/bin/curl")
+        .args(["-fsSL", "--max-time", "10", PETER_LOWE_HOSTS_URL])
+        .output()
+        .map_err(|e| format!("Failed to launch curl: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "Failed to download filter list: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let body = String::from_utf8_lossy(&output.stdout);
+    let hosts = parse_hosts_list(&body, MAX_EXTRA_ADBLOCK_HOSTS);
+    if hosts.is_empty() {
+        return Err("Downloaded filter list contained no valid hosts.".to_string());
+    }
+    let path =
+        adblock_hosts_path(app).ok_or_else(|| "Unable to resolve app data directory.".to_string())?;
+    std::fs::write(&path, hosts.join("\n"))
+        .map_err(|e| format!("Failed to save filter list: {e}"))?;
+    let count = hosts.len();
+    recompile_general_adblock(app);
+    Ok(count)
+}
 
 /// Native WebKit Content Blocker rules (Safari WKContentRuleList format) for general web ads & trackers.
 /// Deliberately excludes Google auth/workspace and Bitwarden domains so logins and autofill never break.
+#[cfg(test)]
 pub fn general_adblock_rules_json() -> String {
+    general_adblock_rules_json_with_config(&[], &[])
+}
+
+pub fn general_adblock_rules_json_with_config(
+    paused_domains: &[String],
+    extra_hosts: &[String],
+) -> String {
     let ad_hosts: &[&str] = &[
         "doubleclick.net",
         "googlesyndication.com",
@@ -68,7 +168,7 @@ pub fn general_adblock_rules_json() -> String {
         "adtrafficquality.google",
     ];
 
-    let protected_domains = serde_json::json!([
+    let mut protected_vec: Vec<String> = vec![
         "*accounts.google.com",
         "*myaccount.google.com",
         "*mail.google.com",
@@ -79,12 +179,44 @@ pub fn general_adblock_rules_json() -> String {
         "*vault.bitwarden.com",
         "*vault.bitwarden.eu",
         "*identity.bitwarden.com",
-        "*identity.bitwarden.eu"
-    ]);
+        "*identity.bitwarden.eu",
+    ]
+    .into_iter()
+    .map(|s| s.to_string())
+    .collect();
+    for d in paused_domains {
+        let clean = d.trim().to_ascii_lowercase();
+        let clean = clean.strip_prefix("www.").unwrap_or(&clean);
+        if !clean.is_empty() && clean.contains('.') {
+            let entry = format!("*{clean}");
+            if !protected_vec.contains(&entry) {
+                protected_vec.push(entry);
+            }
+        }
+    }
+    let protected_domains = serde_json::json!(protected_vec);
 
-    let mut rules: Vec<serde_json::Value> = Vec::with_capacity(ad_hosts.len() + 6);
+    let mut seen_hosts = std::collections::HashSet::new();
+    let mut all_hosts: Vec<String> = Vec::with_capacity(ad_hosts.len() + extra_hosts.len());
+    for h in ad_hosts {
+        let s = h.to_ascii_lowercase();
+        if seen_hosts.insert(s.clone()) {
+            all_hosts.push(s);
+        }
+    }
+    for h in extra_hosts {
+        let s = h.trim().to_ascii_lowercase();
+        if !s.is_empty() && s.contains('.') && seen_hosts.insert(s.clone()) {
+            all_hosts.push(s);
+            if all_hosts.len() >= MAX_EXTRA_ADBLOCK_HOSTS + ad_hosts.len() {
+                break;
+            }
+        }
+    }
 
-    for host in ad_hosts {
+    let mut rules: Vec<serde_json::Value> = Vec::with_capacity(all_hosts.len() + 6);
+
+    for host in &all_hosts {
         let escaped = host.replace('.', "\\.");
         rules.push(serde_json::json!({
             "trigger": {
@@ -913,8 +1045,8 @@ pub const PIP_TOGGLE_JS: &str = r#"
 #[cfg(target_os = "macos")]
 mod macos {
     use super::{
-        general_adblock_rules_json, youtube_adblock_rules_json, GENERAL_ADBLOCK_ID,
-        YOUTUBE_ADBLOCK_ID,
+        general_adblock_rules_json_with_config, load_cached_extra_hosts,
+        youtube_adblock_rules_json, GENERAL_ADBLOCK_ID, YOUTUBE_ADBLOCK_ID,
     };
     use block2::RcBlock;
     use objc2::rc::Retained;
@@ -946,31 +1078,8 @@ mod macos {
             return;
         };
 
-        // Compile General AdBlock rules
-        {
-            let id = NSString::from_str(GENERAL_ADBLOCK_ID);
-            let json = NSString::from_str(&general_adblock_rules_json());
-            let app_clone = app.clone();
-            let block = RcBlock::new(
-                move |list: *mut WKContentRuleList, _err: *mut NSError| {
-                    if !list.is_null() {
-                        if let Some(retained) = unsafe { Retained::retain(list) } {
-                            RULE_LISTS.with(|cell| {
-                                cell.borrow_mut().general = Some(retained);
-                            });
-                            sync_all_tabs_from_state(&app_clone);
-                        }
-                    }
-                },
-            );
-            unsafe {
-                store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
-                    Some(&id),
-                    Some(&json),
-                    Some(&block),
-                );
-            }
-        }
+        // Compile General AdBlock rules (incorporating paused domains & cached extra hosts)
+        compile_general_list(app, &store);
 
         // Compile YouTube AdBlock rules
         {
@@ -999,10 +1108,128 @@ mod macos {
         }
     }
 
+    pub fn compile_general_list(app: &AppHandle, store: &WKContentRuleListStore) {
+        let paused = {
+            let state = app.state::<crate::tabs::BrowserState>();
+            let g = crate::sync_util::lock_or_recover(&state.inner);
+            g.settings.adblock_paused_domains.clone()
+        };
+        let extra = load_cached_extra_hosts(app);
+        let id = NSString::from_str(GENERAL_ADBLOCK_ID);
+        let json = NSString::from_str(&general_adblock_rules_json_with_config(&paused, &extra));
+        let app_clone = app.clone();
+        let block = RcBlock::new(
+            move |list: *mut WKContentRuleList, _err: *mut NSError| {
+                if !list.is_null() {
+                    if let Some(retained) = unsafe { Retained::retain(list) } {
+                        RULE_LISTS.with(|cell| {
+                            cell.borrow_mut().general = Some(retained);
+                        });
+                        sync_all_tabs_from_state(&app_clone);
+                    }
+                }
+            },
+        );
+        unsafe {
+            store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+                Some(&id),
+                Some(&json),
+                Some(&block),
+            );
+        }
+    }
+
+    pub fn recompile_general_list(app: &AppHandle) {
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let Some(mtm) = MainThreadMarker::new() else {
+                return;
+            };
+            let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else {
+                return;
+            };
+            compile_general_list(&app_clone, &store);
+        });
+    }
+
+    /// Captures a WKWebView's native `interactionState` (back/forward list + scroll/form state)
+    /// as raw bytes (capped at 4 MB). Safe no-op on macOS < 12.
+    pub fn capture_interaction_state(webview: &tauri::Webview) -> Option<Vec<u8>> {
+        use objc2::runtime::{AnyObject, Bool};
+        use objc2::{msg_send, sel};
+        use std::sync::{Arc, Mutex};
+
+        const MAX_STATE_BYTES: usize = 4 * 1024 * 1024;
+        let result: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+        let res_cb = result.clone();
+
+        let _ = webview.with_webview(move |platform_wv| unsafe {
+            let wk_ptr: *mut AnyObject = platform_wv.inner().cast();
+            if wk_ptr.is_null() {
+                return;
+            }
+            let has_sel: Bool = msg_send![wk_ptr, respondsToSelector: sel!(interactionState)];
+            if !has_sel.as_bool() {
+                return;
+            }
+            let data: *mut AnyObject = msg_send![wk_ptr, interactionState];
+            if data.is_null() {
+                return;
+            }
+            let has_bytes: Bool = msg_send![data, respondsToSelector: sel!(bytes)];
+            let has_len: Bool = msg_send![data, respondsToSelector: sel!(length)];
+            if !has_bytes.as_bool() || !has_len.as_bool() {
+                return;
+            }
+            let len: usize = msg_send![data, length];
+            if len == 0 || len > MAX_STATE_BYTES {
+                return;
+            }
+            let ptr: *const u8 = msg_send![data, bytes];
+            if ptr.is_null() {
+                return;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            *crate::sync_util::lock_or_recover(&res_cb) = Some(slice.to_vec());
+        });
+
+        let out = crate::sync_util::lock_or_recover(&result).take();
+        out
+    }
+
+    /// Restores a previously captured WKWebView `interactionState` blob.
+    pub fn restore_interaction_state(webview: &tauri::Webview, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let owned = bytes.to_vec();
+        let _ = webview.with_webview(move |platform_wv| unsafe {
+            use objc2::runtime::{AnyObject, Bool};
+            use objc2::{class, msg_send, sel};
+
+            let wk_ptr: *mut AnyObject = platform_wv.inner().cast();
+            if wk_ptr.is_null() {
+                return;
+            }
+            let has_sel: Bool = msg_send![wk_ptr, respondsToSelector: sel!(setInteractionState:)];
+            if !has_sel.as_bool() {
+                return;
+            }
+            let data: *mut AnyObject = msg_send![
+                class!(NSData),
+                dataWithBytes: owned.as_ptr(),
+                length: owned.len()
+            ];
+            if !data.is_null() {
+                let _: () = msg_send![wk_ptr, setInteractionState: data];
+            }
+        });
+    }
+
     fn sync_all_tabs_from_state(app: &AppHandle) {
         let state = app.state::<crate::tabs::BrowserState>();
         let (general_on, youtube_on, tab_ids) = {
-            let g = state.inner.lock().unwrap();
+            let g = crate::sync_util::lock_or_recover(&state.inner);
             let ids: Vec<String> = g.tabs.iter().map(|t| t.id.clone()).collect();
             (
                 g.settings.adblock_enabled,
@@ -1239,7 +1466,7 @@ mod macos {
                 let is_playing = state == objc2_web_kit::WKMediaPlaybackState::Playing;
                 let browser = app_cb.state::<crate::tabs::BrowserState>();
                 let changed = {
-                    let mut g = browser.inner.lock().unwrap();
+                    let mut g = crate::sync_util::lock_or_recover(&browser.inner);
                     if let Some(tab) = g.tabs.iter_mut().find(|t| t.id == tid) {
                         if tab.playing_audio != is_playing {
                             tab.playing_audio = is_playing;
@@ -1294,7 +1521,7 @@ mod macos {
         let _ = app.run_on_main_thread(move || {
             let state = app_clone.state::<crate::tabs::BrowserState>();
             let tab_ids: Vec<String> = {
-                let g = state.inner.lock().unwrap();
+                let g = crate::sync_util::lock_or_recover(&state.inner);
                 g.tabs.iter().map(|t| t.id.clone()).collect()
             };
             for id in tab_ids {
@@ -1342,7 +1569,7 @@ mod macos {
 
                     let state = app_cb.state::<crate::tabs::BrowserState>();
                     let changed = {
-                        let mut g = state.inner.lock().unwrap();
+                        let mut g = crate::sync_util::lock_or_recover(&state.inner);
                         if g.google_signed_in != signed_in {
                             g.google_signed_in = signed_in;
                             true
@@ -1570,6 +1797,32 @@ pub fn refresh_google_session_status(app: &AppHandle) {
     let _ = app;
 }
 
+pub fn recompile_general_adblock(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    macos::recompile_general_list(app);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+pub fn capture_webview_interaction_state(webview: &tauri::Webview) -> Option<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::capture_interaction_state(webview)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = webview;
+        None
+    }
+}
+
+pub fn restore_webview_interaction_state(webview: &tauri::Webview, bytes: &[u8]) {
+    #[cfg(target_os = "macos")]
+    macos::restore_interaction_state(webview, bytes);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (webview, bytes);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1615,5 +1868,18 @@ mod tests {
         assert_valid_webkit_rule_list(&json);
         assert!(json.contains("ytd-ad-slot-renderer"));
         assert!(!json.contains("googlevideo.com"));
+    }
+
+    #[test]
+    fn parses_hosts_list_and_respects_paused_domains() {
+        let sample = "# comment\n127.0.0.1 localhost\n127.0.0.1 ads.example.com\n0.0.0.0 tracker.test # inline\n127.0.0.1 ads.example.com\n";
+        let hosts = parse_hosts_list(sample, 100);
+        assert_eq!(hosts, vec!["ads.example.com", "tracker.test"]);
+
+        let json = general_adblock_rules_json_with_config(&["news.ycombinator.com".into()], &hosts);
+        assert_valid_webkit_rule_list(&json);
+        assert!(json.contains("*news.ycombinator.com"));
+        assert!(json.contains("ads\\\\.example\\\\.com"));
+        assert!(json.contains("tracker\\\\.test"));
     }
 }

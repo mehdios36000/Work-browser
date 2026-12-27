@@ -100,14 +100,14 @@ impl UserscriptState {
         }
         loaded.sort_by(|a, b| a.filename.cmp(&b.filename));
         {
-            let mut g = self.snippets.lock().unwrap();
+            let mut g = crate::sync_util::lock_or_recover(&self.snippets);
             *g = loaded.clone();
         }
         loaded
     }
 
     pub fn list(&self) -> Vec<UserSnippet> {
-        self.snippets.lock().unwrap().clone()
+        crate::sync_util::lock_or_recover(&self.snippets).clone()
     }
 
     pub fn save_snippet(
@@ -153,7 +153,7 @@ impl UserscriptState {
     pub fn build_injection_js_for_url(&self, url_str: &str) -> Option<String> {
         let parsed = Url::parse(url_str).ok()?;
         let host = parsed.host_str()?;
-        let g = self.snippets.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&self.snippets);
         let matching: Vec<&UserSnippet> = g
             .iter()
             .filter(|s| domain_matches_snippet(host, &s.domain))

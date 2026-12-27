@@ -1,12 +1,13 @@
 {
   "name": "work-browser",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Ultra-lightweight macOS browser with aggressive tab sleeping for 8GB Apple Silicon Macs",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "test": "vitest run",
     "preview": "vite preview",
     "tauri": "tauri",
     "sign:setup": "bash scripts/setup-local-signing.sh",
@@ -19,6 +20,7 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2.2.0",
     "typescript": "^5.7.2",
-    "vite": "^6.0.0"
+    "vite": "^6.0.0",
+    "vitest": "^3.0.0"
   }
 }

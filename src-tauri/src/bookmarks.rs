@@ -71,7 +71,7 @@ impl BookmarkState {
 
     pub fn persist(&self, app: &AppHandle) {
         let snapshot = {
-            let g = self.inner.lock().unwrap();
+            let g = crate::sync_util::lock_or_recover(&self.inner);
             g.items.clone()
         };
         let Some(path) = bookmarks_file_path(app) else {
@@ -86,13 +86,13 @@ impl BookmarkState {
     }
 
     pub fn list(&self) -> Vec<BookmarkItem> {
-        let g = self.inner.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&self.inner);
         g.items.clone()
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {
         let trimmed = url.trim();
-        let g = self.inner.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&self.inner);
         g.items.iter().any(|b| b.url == trimmed)
     }
 
@@ -109,7 +109,7 @@ impl BookmarkState {
         let clean_folder = folder.trim().to_string();
 
         let created = {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = crate::sync_util::lock_or_recover(&self.inner);
             if let Some(existing) = g.items.iter_mut().find(|b| b.url == clean_url) {
                 existing.title = clean_title;
                 if !clean_folder.is_empty() {
@@ -138,7 +138,7 @@ impl BookmarkState {
     pub fn remove_by_url(&self, app: &AppHandle, url: &str) -> bool {
         let trimmed = url.trim();
         let removed = {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = crate::sync_util::lock_or_recover(&self.inner);
             let before = g.items.len();
             g.items.retain(|b| b.url != trimmed);
             g.items.len() != before
@@ -151,7 +151,7 @@ impl BookmarkState {
 
     pub fn remove_by_id(&self, app: &AppHandle, id: &str) -> bool {
         let removed = {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = crate::sync_util::lock_or_recover(&self.inner);
             let before = g.items.len();
             g.items.retain(|b| b.id != id);
             g.items.len() != before
@@ -175,14 +175,14 @@ impl BookmarkState {
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Vec<BookmarkItem> {
-        let g = self.inner.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&self.inner);
         search_bookmarks(&g.items, query, limit)
     }
 
     /// Merges imported bookmarks, deduplicating by URL. Returns the count of newly added items.
     pub fn bulk_merge(&self, app: &AppHandle, incoming: Vec<(String, String, String, u64)>) -> usize {
         let added = {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = crate::sync_util::lock_or_recover(&self.inner);
             let mut count = 0usize;
             for (title, url, folder, created_at_ms) in incoming {
                 let Some(clean_url) = normalize_bookmark_url(&url) else {

@@ -1,6 +1,6 @@
 [package]
 name = "work-browser"
-version = "0.1.1"
+version = "0.2.0"
 description = "Ultra-lightweight macOS browser with aggressive tab sleeping for 8GB Apple Silicon Macs"
 authors = ["mehdialamiidrissi"]
 edition = "2021"

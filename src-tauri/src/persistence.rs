@@ -165,6 +165,8 @@ pub struct BrowserSettings {
     pub strict_popup_blocker: bool,
     #[serde(default = "default_true")]
     pub adblock_enabled: bool,
+    #[serde(default)]
+    pub adblock_paused_domains: Vec<String>,
     #[serde(default = "default_true")]
     pub youtube_adblock_enabled: bool,
     #[serde(default = "default_true")]
@@ -206,6 +208,7 @@ impl Default for BrowserSettings {
             idle_sleep_minutes: 5,
             strict_popup_blocker: true,
             adblock_enabled: true,
+            adblock_paused_domains: Vec::new(),
             youtube_adblock_enabled: true,
             sponsorblock_enabled: true,
             hide_youtube_shorts: true,

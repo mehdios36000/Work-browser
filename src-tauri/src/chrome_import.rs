@@ -456,7 +456,7 @@ pub fn import_chrome_profile(
 
     let browser_state = app.state::<BrowserState>();
     {
-        let mut g = browser_state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&browser_state.inner);
 
         if let Some(ref prefs) = prefs_json {
             if options.import_zooms {

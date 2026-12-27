@@ -9,7 +9,9 @@ mod persistence;
 mod popup_guard;
 mod privacy;
 mod sponsorblock;
+mod sync_util;
 mod tabs;
+mod updater;
 mod userscripts;
 
 use crate::adblock::{init_content_blockers, refresh_google_session_status};
@@ -37,7 +39,8 @@ use crate::tabs::{
     eval_on_active_tab, find_in_page_internal, media_control_tab_internal,
     move_tab_to_workspace_internal, nav_action_internal, navigate_active_internal, now_ms,
     open_devtools_active_internal, open_download_internal, open_google_account_internal,
-    open_peek_internal, promote_peek_internal, remove_quick_link_internal,
+    open_peek_internal, open_secondary_window_internal, pop_tab_to_window_internal,
+    promote_peek_internal, remove_quick_link_internal,
     rename_workspace_internal, reopen_closed_tab_internal, reorder_tab_internal,
     reveal_download_internal, set_bitwarden_drawer_internal, set_chrome_menu_open_internal,
     set_find_bar_open_internal, set_omnibox_suggestions_open_internal, set_overlay_panel_internal,
@@ -45,7 +48,8 @@ use crate::tabs::{
     sleep_bitwarden_drawer_internal, sleep_tab_internal, start_focus_session_internal,
     stop_focus_session_internal, swap_split_panes_internal, switch_mru_tab_internal,
     switch_tab_by_index_internal, switch_tab_internal, switch_workspace_internal, sync_layout,
-    toggle_bitwarden_drawer_wide_internal, toggle_bookmark_active_internal,
+    toggle_adblock_site_internal, toggle_bitwarden_drawer_wide_internal,
+    toggle_bookmark_active_internal,
     toggle_bookmarks_bar_internal, toggle_dark_mode_site_internal, toggle_keep_awake_tab_internal,
     toggle_mute_tab_internal, toggle_pin_internal, toggle_pip_internal, toggle_reader_mode_internal,
     toggle_split_view_internal, toggle_workspace_isolated_internal, update_settings_internal,
@@ -263,7 +267,7 @@ fn update_settings(app: AppHandle, settings: BrowserSettings) {
 fn allow_last_blocked_popup(app: AppHandle) -> Result<(), String> {
     let state = app.state::<BrowserState>();
     let url = {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         g.last_blocked_popup.take().map(|p| p.url)
     };
     state.emit_state(&app);
@@ -277,10 +281,68 @@ fn allow_last_blocked_popup(app: AppHandle) -> Result<(), String> {
 fn dismiss_blocked_popup(app: AppHandle) {
     let state = app.state::<BrowserState>();
     {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         g.last_blocked_popup = None;
     }
     state.emit_state(&app);
+}
+
+#[tauri::command]
+fn allow_external_protocol(app: AppHandle) {
+    let state = app.state::<BrowserState>();
+    let url = {
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
+        g.pending_external_protocol.take().map(|p| p.url)
+    };
+    state.emit_state(&app);
+    if let Some(u) = url {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("/usr/bin/open").arg(&u).spawn();
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = u;
+    }
+}
+
+#[tauri::command]
+fn dismiss_external_protocol(app: AppHandle) {
+    let state = app.state::<BrowserState>();
+    {
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
+        g.pending_external_protocol = None;
+    }
+    state.emit_state(&app);
+}
+
+#[tauri::command]
+fn toggle_adblock_site(app: AppHandle) {
+    toggle_adblock_site_internal(&app);
+}
+
+#[tauri::command]
+async fn update_adblock_lists(app: AppHandle) -> Result<usize, String> {
+    let app_bg = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::adblock::update_adblock_host_list(&app_bg))
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+fn open_new_window(app: AppHandle, url: Option<String>) -> Result<String, String> {
+    open_secondary_window_internal(&app, url)
+}
+
+#[tauri::command]
+fn pop_tab_to_window(app: AppHandle, tab_id: String) -> Result<(), String> {
+    pop_tab_to_window_internal(&app, &tab_id)
+}
+
+#[tauri::command]
+async fn check_for_updates() -> Result<crate::updater::UpdateCheckResult, String> {
+    tauri::async_runtime::spawn_blocking(crate::updater::check_latest_release)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -526,7 +588,7 @@ fn quick_autofill_internal(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let state = app_clone.state::<BrowserState>();
         let active_url = {
-            let g = state.inner.lock().unwrap();
+            let g = crate::sync_util::lock_or_recover(&state.inner);
             g.active_tab_id
                 .as_ref()
                 .and_then(|aid| g.tabs.iter().find(|t| &t.id == aid))
@@ -767,8 +829,13 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry
         .accelerator("CmdOrCtrl+Shift+M")
         .build(app)?;
 
+    let new_window_item = MenuItemBuilder::with_id("new-window", "New Window")
+        .accelerator("CmdOrCtrl+N")
+        .build(app)?;
+
     let file_submenu = SubmenuBuilder::new(app, "File")
         .item(&new_tab)
+        .item(&new_window_item)
         .item(&new_private_tab)
         .item(&reopen_tab)
         .item(&close_tab_item)
@@ -927,10 +994,13 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 let _ = chrome.emit("focus-omnibox", ());
             }
         }
+        "new-window" => {
+            let _ = open_secondary_window_internal(app, None);
+        }
         "close-tab" => {
             let state = app.state::<BrowserState>();
             let active = {
-                let g = state.inner.lock().unwrap();
+                let g = crate::sync_util::lock_or_recover(&state.inner);
                 g.active_tab_id.clone()
             };
             if let Some(tab_id) = active {
@@ -949,7 +1019,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
         "toggle-bitwarden" => {
             let state = app.state::<BrowserState>();
             let is_open = {
-                let g = state.inner.lock().unwrap();
+                let g = crate::sync_util::lock_or_recover(&state.inner);
                 g.bitwarden_drawer_open || g.overlay_panel == "bitwarden"
             };
             if is_open {
@@ -974,7 +1044,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
         "toggle-mute" => {
             let state = app.state::<BrowserState>();
             let active = {
-                let g = state.inner.lock().unwrap();
+                let g = crate::sync_util::lock_or_recover(&state.inner);
                 g.active_tab_id.clone()
             };
             if let Some(tab_id) = active {
@@ -999,7 +1069,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
         "toggle-palette" => {
             let state = app.state::<BrowserState>();
             let is_palette = {
-                let g = state.inner.lock().unwrap();
+                let g = crate::sync_util::lock_or_recover(&state.inner);
                 g.overlay_panel == "palette"
             };
             if is_palette {
@@ -1073,6 +1143,13 @@ pub fn run() {
             update_settings,
             allow_last_blocked_popup,
             dismiss_blocked_popup,
+            allow_external_protocol,
+            dismiss_external_protocol,
+            toggle_adblock_site,
+            update_adblock_lists,
+            open_new_window,
+            pop_tab_to_window,
+            check_for_updates,
             add_quick_link,
             remove_quick_link,
             reopen_closed_tab,
@@ -1190,7 +1267,7 @@ pub fn run() {
 
             // Restore initial awake tab(s) (usually only the active tab when sleep_on_startup is true)
             let tabs_to_open: Vec<(String, String)> = {
-                let g = browser_state.inner.lock().unwrap();
+                let g = crate::sync_util::lock_or_recover(&browser_state.inner);
                 g.tabs
                     .iter()
                     .filter(|t| t.status == TabStatus::Awake && t.url != NEWTAB_URL)
@@ -1207,6 +1284,11 @@ pub fn run() {
             window.on_window_event(move |event| match event {
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                     sync_layout(&resize_handle);
+                }
+                WindowEvent::Focused(focused) => {
+                    let st = resize_handle.state::<BrowserState>();
+                    st.window_focused
+                        .store(*focused, std::sync::atomic::Ordering::Relaxed);
                 }
                 WindowEvent::CloseRequested { .. } => {
                     let st = resize_handle.state::<BrowserState>();

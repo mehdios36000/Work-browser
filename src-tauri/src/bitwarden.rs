@@ -1,12 +1,37 @@
 use serde::{Deserialize, Serialize};
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Default)]
 pub struct BitwardenState {
     pub session: Arc<Mutex<Option<String>>>,
+    pub last_access_ms: Arc<AtomicU64>,
+}
+
+impl BitwardenState {
+    pub fn touch(&self) {
+        self.last_access_ms
+            .store(crate::tabs::now_ms(), Ordering::Relaxed);
+    }
+
+    /// Clears the in-memory CLI session if unlocked and idle longer than `max_idle_ms`.
+    /// Returns `true` if a session was cleared.
+    pub fn auto_lock_if_idle(&self, now_ms: u64, max_idle_ms: u64) -> bool {
+        let last = self.last_access_ms.load(Ordering::Relaxed);
+        if last == 0 || now_ms.saturating_sub(last) < max_idle_ms {
+            return false;
+        }
+        let mut g = crate::sync_util::lock_or_recover(&self.session);
+        if g.is_some() {
+            *g = None;
+            let _ = run_bw(&["lock"], None, &[]);
+            true
+        } else {
+            false
+        }
+    }
 }
 
 const KEYCHAIN_SERVICE: &str = "com.mework.workbrowser.bitwarden";
@@ -180,7 +205,7 @@ pub fn get_status(bw_state: &BitwardenState) -> BwStatus {
         };
     };
 
-    let session = bw_state.session.lock().unwrap().clone();
+    let session = crate::sync_util::lock_or_recover(&bw_state.session).clone();
     match run_bw(&["status"], session.as_deref(), &[]) {
         Ok(raw) => {
             if let Ok(parsed) = serde_json::from_str::<RawBwStatus>(&raw) {
@@ -294,15 +319,222 @@ fn prompt_macos_touch_id(reason: &str) -> Result<(), String> {
         .unwrap_or_else(|_| Err("Touch ID prompt interrupted.".to_string()))
 }
 
+#[cfg(target_os = "macos")]
+mod keychain {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    type OSStatus = i32;
+    type CFTypeRef = *const c_void;
+    type CFDictionaryRef = *const c_void;
+    type CFMutableDictionaryRef = *mut c_void;
+    type CFStringRef = *const c_void;
+    type CFDataRef = *const c_void;
+    type CFAllocatorRef = *const c_void;
+    type CFIndex = isize;
+    type SecAccessControlRef = *mut c_void;
+
+    const ERR_SEC_SUCCESS: OSStatus = 0;
+    const ERR_SEC_MISSING_ENTITLEMENT: OSStatus = -34018;
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const K_SEC_ACCESS_CONTROL_USER_PRESENCE: usize = 1 << 0;
+    const K_SEC_ATTR_ACCESSIBLE_WHEN_PASSCODE_SET_THIS_DEVICE_ONLY: u8 = 1;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFAllocatorDefault: CFAllocatorRef;
+        static kCFBooleanTrue: CFTypeRef;
+        static kCFTypeDictionaryKeyCallBacks: c_void;
+        static kCFTypeDictionaryValueCallBacks: c_void;
+
+        fn CFDictionaryCreateMutable(
+            allocator: CFAllocatorRef,
+            capacity: CFIndex,
+            key_callbacks: *const c_void,
+            value_callbacks: *const c_void,
+        ) -> CFMutableDictionaryRef;
+        fn CFDictionarySetValue(
+            the_dict: CFMutableDictionaryRef,
+            key: CFTypeRef,
+            value: CFTypeRef,
+        );
+        fn CFStringCreateWithBytes(
+            alloc: CFAllocatorRef,
+            bytes: *const u8,
+            num_bytes: CFIndex,
+            encoding: u32,
+            is_external_representation: u8,
+        ) -> CFStringRef;
+        fn CFDataCreate(alloc: CFAllocatorRef, bytes: *const u8, length: CFIndex) -> CFDataRef;
+        fn CFDataGetLength(the_data: CFDataRef) -> CFIndex;
+        fn CFDataGetBytePtr(the_data: CFDataRef) -> *const u8;
+        fn CFRelease(cf: CFTypeRef);
+    }
+
+    #[link(name = "Security", kind = "framework")]
+    extern "C" {
+        static kSecClass: CFStringRef;
+        static kSecClassGenericPassword: CFStringRef;
+        static kSecAttrService: CFStringRef;
+        static kSecAttrAccount: CFStringRef;
+        static kSecAttrAccessControl: CFStringRef;
+        static kSecAttrAccessible: CFStringRef;
+        static kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly: CFTypeRef;
+        static kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly: CFTypeRef;
+        static kSecValueData: CFStringRef;
+        static kSecReturnData: CFStringRef;
+        static kSecMatchLimit: CFStringRef;
+        static kSecMatchLimitOne: CFTypeRef;
+
+        fn SecAccessControlCreateWithFlags(
+            allocator: CFAllocatorRef,
+            protection: CFTypeRef,
+            flags: usize,
+            error: *mut CFTypeRef,
+        ) -> SecAccessControlRef;
+        fn SecItemAdd(attributes: CFDictionaryRef, result: *mut CFTypeRef) -> OSStatus;
+        fn SecItemCopyMatching(query: CFDictionaryRef, result: *mut CFTypeRef) -> OSStatus;
+        fn SecItemDelete(query: CFDictionaryRef) -> OSStatus;
+    }
+
+    unsafe fn cf_string(s: &str) -> CFStringRef {
+        CFStringCreateWithBytes(
+            kCFAllocatorDefault,
+            s.as_ptr(),
+            s.len() as CFIndex,
+            K_CF_STRING_ENCODING_UTF8,
+            0,
+        )
+    }
+
+    unsafe fn new_dict() -> CFMutableDictionaryRef {
+        CFDictionaryCreateMutable(
+            kCFAllocatorDefault,
+            0,
+            &kCFTypeDictionaryKeyCallBacks,
+            &kCFTypeDictionaryValueCallBacks,
+        )
+    }
+
+    pub fn has_item(service: &str) -> bool {
+        unsafe {
+            let dict = new_dict();
+            let svc = cf_string(service);
+            CFDictionarySetValue(dict, kSecClass.cast(), kSecClassGenericPassword.cast());
+            CFDictionarySetValue(dict, kSecAttrService.cast(), svc);
+            CFDictionarySetValue(dict, kSecMatchLimit.cast(), kSecMatchLimitOne);
+            let status = SecItemCopyMatching(dict.cast(), ptr::null_mut());
+            CFRelease(svc);
+            CFRelease(dict.cast());
+            status == ERR_SEC_SUCCESS
+        }
+    }
+
+    pub fn delete_item(service: &str) {
+        unsafe {
+            let dict = new_dict();
+            let svc = cf_string(service);
+            CFDictionarySetValue(dict, kSecClass.cast(), kSecClassGenericPassword.cast());
+            CFDictionarySetValue(dict, kSecAttrService.cast(), svc);
+            let _ = SecItemDelete(dict.cast());
+            CFRelease(svc);
+            CFRelease(dict.cast());
+        }
+    }
+
+    pub fn save_item(service: &str, account: &str, secret: &str) -> Result<(), String> {
+        let _ = K_SEC_ATTR_ACCESSIBLE_WHEN_PASSCODE_SET_THIS_DEVICE_ONLY;
+        delete_item(service);
+        unsafe {
+            let svc = cf_string(service);
+            let acc = cf_string(account);
+            let data = CFDataCreate(kCFAllocatorDefault, secret.as_ptr(), secret.len() as CFIndex);
+
+            // First try hardware-gated UserPresence ACL (requires signed/entitled app).
+            let acl = SecAccessControlCreateWithFlags(
+                kCFAllocatorDefault,
+                kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+                K_SEC_ACCESS_CONTROL_USER_PRESENCE,
+                ptr::null_mut(),
+            );
+            let mut status: OSStatus = ERR_SEC_MISSING_ENTITLEMENT;
+            if !acl.is_null() {
+                let dict = new_dict();
+                CFDictionarySetValue(dict, kSecClass.cast(), kSecClassGenericPassword.cast());
+                CFDictionarySetValue(dict, kSecAttrService.cast(), svc);
+                CFDictionarySetValue(dict, kSecAttrAccount.cast(), acc);
+                CFDictionarySetValue(dict, kSecValueData.cast(), data);
+                CFDictionarySetValue(dict, kSecAttrAccessControl.cast(), acl.cast());
+                status = SecItemAdd(dict.cast(), ptr::null_mut());
+                CFRelease(dict.cast());
+                CFRelease(acl.cast());
+            }
+
+            // Fallback for unsigned/ad-hoc local builds: still in-process (never in argv).
+            if status == ERR_SEC_MISSING_ENTITLEMENT {
+                let dict = new_dict();
+                CFDictionarySetValue(dict, kSecClass.cast(), kSecClassGenericPassword.cast());
+                CFDictionarySetValue(dict, kSecAttrService.cast(), svc);
+                CFDictionarySetValue(dict, kSecAttrAccount.cast(), acc);
+                CFDictionarySetValue(dict, kSecValueData.cast(), data);
+                CFDictionarySetValue(
+                    dict,
+                    kSecAttrAccessible.cast(),
+                    kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+                );
+                status = SecItemAdd(dict.cast(), ptr::null_mut());
+                CFRelease(dict.cast());
+            }
+
+            CFRelease(data);
+            CFRelease(acc);
+            CFRelease(svc);
+
+            if status == ERR_SEC_SUCCESS {
+                Ok(())
+            } else {
+                Err(format!("Keychain error (OSStatus {status})"))
+            }
+        }
+    }
+
+    pub fn read_item(service: &str) -> Result<String, String> {
+        unsafe {
+            let dict = new_dict();
+            let svc = cf_string(service);
+            CFDictionarySetValue(dict, kSecClass.cast(), kSecClassGenericPassword.cast());
+            CFDictionarySetValue(dict, kSecAttrService.cast(), svc);
+            CFDictionarySetValue(dict, kSecReturnData.cast(), kCFBooleanTrue);
+            CFDictionarySetValue(dict, kSecMatchLimit.cast(), kSecMatchLimitOne);
+
+            let mut result: CFTypeRef = ptr::null();
+            let status = SecItemCopyMatching(dict.cast(), &mut result);
+            CFRelease(svc);
+            CFRelease(dict.cast());
+
+            if status != ERR_SEC_SUCCESS || result.is_null() {
+                return Err(format!(
+                    "Could not retrieve saved Bitwarden session from macOS Keychain (OSStatus {status})."
+                ));
+            }
+            let len = CFDataGetLength(result);
+            let ptr = CFDataGetBytePtr(result);
+            let bytes = if len > 0 && !ptr.is_null() {
+                std::slice::from_raw_parts(ptr, len as usize).to_vec()
+            } else {
+                Vec::new()
+            };
+            CFRelease(result);
+            String::from_utf8(bytes)
+                .map_err(|_| "Saved Keychain session is not valid UTF-8.".to_string())
+        }
+    }
+}
+
 pub fn has_touch_id_session() -> bool {
     #[cfg(target_os = "macos")]
     {
-        Command::new("/usr/bin/security")
-            .args(["find-generic-password", "-s", KEYCHAIN_SERVICE])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+        keychain::has_item(KEYCHAIN_SERVICE)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -311,7 +543,7 @@ pub fn has_touch_id_session() -> bool {
 }
 
 pub fn save_session_for_touch_id(bw_state: &BitwardenState) -> Result<BwStatus, String> {
-    let session = bw_state.session.lock().unwrap().clone();
+    let session = crate::sync_util::lock_or_recover(&bw_state.session).clone();
     let Some(tok) = session.filter(|s| !s.is_empty()) else {
         return Err("Unlock Bitwarden with your master password first to enable Touch ID.".to_string());
     };
@@ -323,25 +555,8 @@ pub fn save_session_for_touch_id(bw_state: &BitwardenState) -> Result<BwStatus, 
 
     #[cfg(target_os = "macos")]
     {
-        let out = Command::new("/usr/bin/security")
-            .args([
-                "add-generic-password",
-                "-U",
-                "-a",
-                &account,
-                "-s",
-                KEYCHAIN_SERVICE,
-                "-w",
-                &tok,
-            ])
-            .output()
-            .map_err(|e| format!("Keychain save failed: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "Keychain error: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
+        keychain::save_item(KEYCHAIN_SERVICE, &account, &tok)?;
+        bw_state.touch();
         Ok(get_status(bw_state))
     }
     #[cfg(not(target_os = "macos"))]
@@ -354,9 +569,7 @@ pub fn save_session_for_touch_id(bw_state: &BitwardenState) -> Result<BwStatus, 
 pub fn clear_touch_id_session(bw_state: &BitwardenState) -> Result<BwStatus, String> {
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("/usr/bin/security")
-            .args(["delete-generic-password", "-s", KEYCHAIN_SERVICE])
-            .output();
+        keychain::delete_item(KEYCHAIN_SERVICE);
     }
     Ok(get_status(bw_state))
 }
@@ -374,24 +587,18 @@ pub fn unlock_with_touch_id(bw_state: &BitwardenState) -> Result<BwStatus, Strin
         }
         prompt_macos_touch_id("Unlock your Bitwarden vault in Work Browser")?;
 
-        let out = Command::new("/usr/bin/security")
-            .args(["find-generic-password", "-w", "-s", KEYCHAIN_SERVICE])
-            .output()
-            .map_err(|e| format!("Failed to read Keychain: {e}"))?;
-        if !out.status.success() {
-            return Err("Could not retrieve saved Bitwarden session from macOS Keychain.".to_string());
-        }
-        let session_key = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let session_key = keychain::read_item(KEYCHAIN_SERVICE)?.trim().to_string();
         if session_key.is_empty() {
             return Err("Saved Keychain session is empty.".to_string());
         }
         {
-            let mut g = bw_state.session.lock().unwrap();
+            let mut g = crate::sync_util::lock_or_recover(&bw_state.session);
             *g = Some(session_key);
         }
+        bw_state.touch();
         let st = get_status(bw_state);
         if st.status != "unlocked" {
-            let mut g = bw_state.session.lock().unwrap();
+            let mut g = crate::sync_util::lock_or_recover(&bw_state.session);
             *g = None;
             return Err(
                 "Saved Bitwarden session expired. Unlock once with your master password to refresh Touch ID."
@@ -415,9 +622,10 @@ pub fn unlock_vault(bw_state: &BitwardenState, master_password: &str) -> Result<
         return Err("Bitwarden did not return a session key.".to_string());
     }
     {
-        let mut g = bw_state.session.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&bw_state.session);
         *g = Some(session_key);
     }
+    bw_state.touch();
     Ok(get_status(bw_state))
 }
 
@@ -457,15 +665,16 @@ pub fn login_vault(
 
     let session_key = run_bw(&args, None, &[("WB_BW_MASTER", master_password)])?;
     if !session_key.is_empty() {
-        let mut g = bw_state.session.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&bw_state.session);
         *g = Some(session_key);
+        bw_state.touch();
     }
     Ok(get_status(bw_state))
 }
 
 pub fn lock_vault(bw_state: &BitwardenState) -> BwStatus {
     {
-        let mut g = bw_state.session.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&bw_state.session);
         *g = None;
     }
     let _ = run_bw(&["lock"], None, &[]);
@@ -473,7 +682,7 @@ pub fn lock_vault(bw_state: &BitwardenState) -> BwStatus {
 }
 
 pub fn sync_vault(bw_state: &BitwardenState) -> Result<(), String> {
-    let session = bw_state.session.lock().unwrap().clone();
+    let session = crate::sync_util::lock_or_recover(&bw_state.session).clone();
     let Some(tok) = session else {
         return Err("Vault is locked.".to_string());
     };
@@ -486,7 +695,7 @@ pub fn list_login_items(
     url_filter: Option<&str>,
     search: Option<&str>,
 ) -> Result<Vec<BwLoginItem>, String> {
-    let session = bw_state.session.lock().unwrap().clone();
+    let session = crate::sync_util::lock_or_recover(&bw_state.session).clone();
     let Some(tok) = session else {
         return Err("Vault is locked. Unlock Bitwarden first.".to_string());
     };
@@ -544,7 +753,7 @@ pub fn fetch_credentials(
     bw_state: &BitwardenState,
     item_id: &str,
 ) -> Result<(String, String), String> {
-    let session = bw_state.session.lock().unwrap().clone();
+    let session = crate::sync_util::lock_or_recover(&bw_state.session).clone();
     let Some(tok) = session else {
         return Err("Vault is locked.".to_string());
     };
@@ -565,7 +774,7 @@ pub fn copy_field_to_clipboard(
     item_id: &str,
     field: &str,
 ) -> Result<(), String> {
-    let session = bw_state.session.lock().unwrap().clone();
+    let session = crate::sync_util::lock_or_recover(&bw_state.session).clone();
     let Some(tok) = session else {
         return Err("Vault is locked.".to_string());
     };
@@ -576,27 +785,60 @@ pub fn copy_field_to_clipboard(
         "totp" => run_bw(&["get", "totp", item_id], Some(&tok), &[])?,
         _ => return Err(format!("Unsupported field: {field}")),
     };
-
-    copy_to_macos_clipboard(&value)
+    bw_state.touch();
+    let is_secret = matches!(field, "password" | "totp");
+    copy_to_macos_clipboard(&value, is_secret)
 }
 
-fn copy_to_macos_clipboard(text: &str) -> Result<(), String> {
-    let mut child = Command::new("pbcopy")
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to launch pbcopy: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(text.as_bytes())
-            .map_err(|e| format!("Failed to write clipboard: {e}"))?;
-    }
-    let status = child
-        .wait()
-        .map_err(|e| format!("pbcopy wait failed: {e}"))?;
-    if status.success() {
+fn copy_to_macos_clipboard(text: &str, is_secret: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::runtime::{AnyClass, AnyObject};
+        use objc2::{class, msg_send};
+        use objc2_foundation::NSString;
+
+        let change_count: isize = unsafe {
+            let pb_cls: &AnyClass = class!(NSPasteboard);
+            let pb: *mut AnyObject = msg_send![pb_cls, generalPasteboard];
+            if pb.is_null() {
+                return Err("macOS pasteboard unavailable.".to_string());
+            }
+            let _: isize = msg_send![pb, clearContents];
+            let ns_text = NSString::from_str(text);
+            let ns_type_str = NSString::from_str("public.utf8-plain-text");
+            let _: bool = msg_send![pb, setString: &*ns_text, forType: &*ns_type_str];
+
+            if is_secret {
+                // Mark as concealed & transient so clipboard managers skip it.
+                let empty_data: *mut AnyObject = msg_send![class!(NSData), data];
+                let concealed = NSString::from_str("org.nspasteboard.ConcealedType");
+                let transient = NSString::from_str("org.nspasteboard.TransientType");
+                let _: bool = msg_send![pb, setData: empty_data, forType: &*concealed];
+                let _: bool = msg_send![pb, setData: empty_data, forType: &*transient];
+            }
+            msg_send![pb, changeCount]
+        };
+
+        if is_secret {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                unsafe {
+                    let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+                    if !pb.is_null() {
+                        let current: isize = msg_send![pb, changeCount];
+                        if current == change_count {
+                            let _: isize = msg_send![pb, clearContents];
+                        }
+                    }
+                }
+            });
+        }
         Ok(())
-    } else {
-        Err("Failed to copy to macOS clipboard.".to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (text, is_secret);
+        Err("Clipboard copy is only supported on macOS.".to_string())
     }
 }
 

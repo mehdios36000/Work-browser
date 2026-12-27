@@ -1,6 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { buildPaletteItems, fuzzyScore, type PaletteItem } from "./palette";
+import {
+  computeDrawerWidth,
+  formatBytes,
+  formatCountdown,
+  formatGb,
+  hostFromUrl,
+} from "./utils";
 import type {
   BookmarkItem,
   BrowserSettings,
@@ -11,7 +18,9 @@ import type {
   ChromeProfileInfo,
   FindResultsPayload,
   HistoryEntry,
+  StatsTickPayload,
   TabInfo,
+  UpdateCheckResult,
   UserSnippet,
 } from "./types";
 
@@ -138,6 +147,16 @@ const popupChipText = document.getElementById("popup-chip-text") as HTMLSpanElem
 const btnPopupAllow = document.getElementById("btn-popup-allow") as HTMLButtonElement;
 const btnPopupDismiss = document.getElementById("btn-popup-dismiss") as HTMLButtonElement;
 
+const protocolChip = document.getElementById("protocol-chip") as HTMLDivElement;
+const protocolChipText = document.getElementById("protocol-chip-text") as HTMLSpanElement;
+const btnProtocolAllow = document.getElementById("btn-protocol-allow") as HTMLButtonElement;
+const btnProtocolDismiss = document.getElementById("btn-protocol-dismiss") as HTMLButtonElement;
+
+const btnUpdateAdblock = document.getElementById("btn-update-adblock") as HTMLButtonElement;
+const adblockUpdateStatus = document.getElementById("adblock-update-status") as HTMLParagraphElement;
+const btnCheckUpdates = document.getElementById("btn-check-updates") as HTMLButtonElement;
+const updateCheckStatus = document.getElementById("update-check-status") as HTMLParagraphElement;
+
 const bwModeBar = document.getElementById("bw-mode-bar") as HTMLDivElement;
 const btnBwModeVault = document.getElementById("btn-bw-mode-vault") as HTMLButtonElement;
 const btnBwModeCli = document.getElementById("btn-bw-mode-cli") as HTMLButtonElement;
@@ -261,21 +280,6 @@ function getActiveTab(snap: BrowserSnapshot): TabInfo | undefined {
   return snap.tabs.find((t) => t.id === snap.active_tab_id);
 }
 
-function formatGb(mb: number): string {
-  if (mb >= 1024) {
-    return `${(mb / 1024).toFixed(1)} GB`;
-  }
-  return `${Math.round(mb)} MB`;
-}
-
-function hostFromUrl(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return url;
-  }
-}
-
 function showBwMessage(text: string | null, kind: "info" | "error" | "good" = "info"): void {
   if (!text) {
     bwMessage.classList.add("hidden");
@@ -285,14 +289,6 @@ function showBwMessage(text: string | null, kind: "info" | "error" | "good" = "i
   }
   bwMessage.textContent = text;
   bwMessage.className = `bw-message${kind === "error" ? " error" : kind === "good" ? " good" : ""}`;
-}
-
-function computeDrawerWidth(windowW: number, open: boolean, wide: boolean): number {
-  if (!open) return 0;
-  if (wide) {
-    return Math.min(Math.max(Math.min(windowW * 0.72, 960), 720), Math.max(windowW - 180, 400));
-  }
-  return Math.min(Math.max(Math.min(windowW * 0.45, 620), 460), Math.max(windowW - 280, 340));
 }
 
 function renderWorkspaces(snap: BrowserSnapshot): void {
@@ -633,12 +629,6 @@ function renderRamPill(snap: BrowserSnapshot): void {
   ramPillEl.classList.toggle("low-ram", low_ram_active);
 }
 
-function formatCountdown(totalSecs: number): string {
-  const m = Math.floor(totalSecs / 60);
-  const s = totalSecs % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
-
 function renderAudioAndFocusPills(snap: BrowserSnapshot): void {
   // Floating Mini Audio Controller: prefer any background tab playing audio, or active tab if playing
   const bgAudio = snap.tabs.find(
@@ -746,7 +736,11 @@ function renderToolbar(snap: BrowserSnapshot): void {
     downloadChip.classList.toggle("failed", latestDl.status === "failed");
     downloadChipIcon.textContent =
       latestDl.status === "downloading" ? "↓" : latestDl.status === "completed" ? "✓" : "!";
-    downloadChipText.textContent = latestDl.filename;
+    const sizeLabel =
+      latestDl.status === "completed" && latestDl.size_bytes
+        ? ` (${formatBytes(latestDl.size_bytes)})`
+        : "";
+    downloadChipText.textContent = `${latestDl.filename}${sizeLabel}`;
     downloadChip.title = latestDl.path;
     btnDlOpen.classList.toggle("hidden", latestDl.status !== "completed");
     btnDlFinder.classList.toggle("hidden", latestDl.status !== "completed");
@@ -771,10 +765,19 @@ function renderToolbar(snap: BrowserSnapshot): void {
 
   // AdBlock + Popup Shield button
   const shieldActive = snap.settings.adblock_enabled;
-  btnShield.classList.toggle("on", shieldActive);
-  btnShield.title = shieldActive
-    ? `WebKit AdBlock: ON · Popup Blocker: ${snap.settings.strict_popup_blocker ? "Strict" : "Standard"} (click to toggle AdBlock)`
-    : "WebKit AdBlock: OFF (click to enable)";
+  const hostPaused = Boolean(
+    activeHost &&
+      snap.settings.adblock_paused_domains.some(
+        (d) => activeHost === d.toLowerCase() || activeHost.endsWith(`.${d.toLowerCase()}`),
+      ),
+  );
+  btnShield.classList.toggle("on", shieldActive && !hostPaused);
+  btnShield.classList.toggle("paused", hostPaused);
+  btnShield.title = hostPaused
+    ? `AdBlock paused on ${activeHost} (right-click or Shift+click to resume)`
+    : shieldActive
+      ? `WebKit AdBlock: ON · Popup Blocker: ${snap.settings.strict_popup_blocker ? "Strict" : "Standard"} (click: toggle global · right-click: pause on site)`
+      : "WebKit AdBlock: OFF (click to enable)";
   shieldCount.textContent = String(snap.stats.blocked_popups_count);
 
   // YouTube AdBlock toggle pill
@@ -814,6 +817,15 @@ function renderToolbar(snap: BrowserSnapshot): void {
     popupChip.title = snap.last_blocked_popup.url;
   } else {
     popupChip.classList.add("hidden");
+  }
+
+  // External protocol handoff chip (mailto:, slack://, zoommtg:, etc.)
+  if (snap.pending_external_protocol) {
+    protocolChip.classList.remove("hidden");
+    protocolChipText.textContent = `Open ${snap.pending_external_protocol.scheme} link?`;
+    protocolChip.title = snap.pending_external_protocol.url;
+  } else {
+    protocolChip.classList.add("hidden");
   }
 
   btnSettings.classList.toggle("active", snap.overlay_panel === "settings");
@@ -1970,17 +1982,61 @@ btnWakeActive.addEventListener("click", () => {
 btnPopupAllow.addEventListener("click", () => void invoke("allow_last_blocked_popup"));
 btnPopupDismiss.addEventListener("click", () => void invoke("dismiss_blocked_popup"));
 
+btnProtocolAllow.addEventListener("click", () => void invoke("allow_external_protocol"));
+btnProtocolDismiss.addEventListener("click", () => void invoke("dismiss_external_protocol"));
+
 btnPip.addEventListener("click", () => {
   void invoke("toggle_pip");
 });
 
-btnShield.addEventListener("click", () => {
+btnShield.addEventListener("click", (e) => {
+  if (e.shiftKey) {
+    void invoke("toggle_adblock_site");
+    return;
+  }
   if (!currentState) return;
   const updated: BrowserSettings = {
     ...currentState.settings,
     adblock_enabled: !currentState.settings.adblock_enabled,
   };
   void invoke("update_settings", { settings: updated });
+});
+
+btnShield.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  void invoke("toggle_adblock_site");
+});
+
+btnUpdateAdblock.addEventListener("click", async () => {
+  btnUpdateAdblock.disabled = true;
+  adblockUpdateStatus.textContent = "Downloading filter list…";
+  try {
+    const count = await invoke<number>("update_adblock_lists");
+    adblockUpdateStatus.textContent = `Updated (${count.toLocaleString()} hosts compiled natively).`;
+    showToast(`AdBlock updated (${count} hosts)`);
+  } catch (err) {
+    adblockUpdateStatus.textContent = `Update failed: ${String(err)}`;
+  } finally {
+    btnUpdateAdblock.disabled = false;
+  }
+});
+
+btnCheckUpdates.addEventListener("click", async () => {
+  btnCheckUpdates.disabled = true;
+  updateCheckStatus.textContent = "Checking GitHub Releases…";
+  try {
+    const res = await invoke<UpdateCheckResult>("check_for_updates");
+    if (res.update_available) {
+      updateCheckStatus.textContent = `Update available: v${res.latest_version} (current v${res.current_version}). Opening release page…`;
+      void invoke("create_tab", { url: res.release_url, activate: true });
+    } else {
+      updateCheckStatus.textContent = `You're up to date (v${res.current_version}).`;
+    }
+  } catch (err) {
+    updateCheckStatus.textContent = `Check failed: ${String(err)}`;
+  } finally {
+    btnCheckUpdates.disabled = false;
+  }
 });
 
 btnYtBlock.addEventListener("click", () => {
@@ -2356,6 +2412,16 @@ function openTabContextMenu(tab: TabInfo, x: number, y: number): void {
   if (tab.id !== currentState.active_tab_id) {
     addItem("Open in Split View", () => void invoke("set_split_tab", { tabId: tab.id }));
   }
+  addItem("Move to New Window", () => void invoke("pop_tab_to_window", { tabId: tab.id }));
+  if (tab.id === currentState.active_tab_id && tab.url !== NEWTAB_URL) {
+    const h = hostFromUrl(tab.url).toLowerCase();
+    const isPaused = currentState.settings.adblock_paused_domains.some(
+      (d) => h === d.toLowerCase() || h.endsWith(`.${d.toLowerCase()}`),
+    );
+    addItem(isPaused ? "Resume AdBlock on Site" : "Pause AdBlock on Site", () =>
+      void invoke("toggle_adblock_site"),
+    );
+  }
   if (currentState.workspaces.length > 1) {
     addSep();
     const lbl = document.createElement("div");
@@ -2510,6 +2576,14 @@ btnChromeImport.addEventListener("click", async () => {
 async function boot(): Promise<void> {
   await listen<BrowserSnapshot>("browser-state", (event) => {
     render(event.payload);
+  });
+
+  await listen<StatsTickPayload>("browser-stats", (event) => {
+    if (!currentState) return;
+    currentState.stats = event.payload.stats;
+    currentState.focus = event.payload.focus;
+    renderRamPill(currentState);
+    renderAudioAndFocusPills(currentState);
   });
 
   await listen<string>("toast", (event) => {

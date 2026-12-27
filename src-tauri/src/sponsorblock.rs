@@ -223,7 +223,7 @@ fn push_segments_js(app: &AppHandle, tab_id: &str, video_id: &str, segments: &[S
 pub fn sync_tab_sponsorblock(app: &AppHandle, tab_id: &str, url: &str) {
     let enabled = {
         let state = app.state::<crate::tabs::BrowserState>();
-        let g = state.inner.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&state.inner);
         g.settings.sponsorblock_enabled
     };
     if !enabled {
@@ -237,7 +237,7 @@ pub fn sync_tab_sponsorblock(app: &AppHandle, tab_id: &str, url: &str) {
     let cache = app.state::<SponsorBlockCache>().inner().clone();
 
     let cached_hit = {
-        let mut g = cache.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&cache.inner);
         if let Some(segs) = g.segments.get(&video_id) {
             Some(segs.clone())
         } else if g.in_flight.contains(&video_id) {
@@ -260,7 +260,7 @@ pub fn sync_tab_sponsorblock(app: &AppHandle, tab_id: &str, url: &str) {
     std::thread::spawn(move || {
         let segs = fetch_segments_blocking(&vid_bg);
         {
-            let mut g = cache.inner.lock().unwrap();
+            let mut g = crate::sync_util::lock_or_recover(&cache.inner);
             g.in_flight.remove(&vid_bg);
             if g.segments.len() > 200 {
                 g.segments.clear();

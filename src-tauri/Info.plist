@@ -14,5 +14,11 @@
       </array>
     </dict>
   </array>
+  <key>NSCameraUsageDescription</key>
+  <string>Work Browser needs camera access for video calls and websites you allow.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Work Browser needs microphone access for voice/video calls and websites you allow.</string>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>Work Browser shares your location only with websites you explicitly allow.</string>
 </dict>
 </plist>

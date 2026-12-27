@@ -68,7 +68,27 @@ export interface DownloadItem {
   url: string;
   path: string;
   status: "downloading" | "completed" | "failed" | string;
+  size_bytes: number | null;
   started_at_ms: number;
+}
+
+export interface PendingExternalProtocol {
+  id: number;
+  url: string;
+  scheme: string;
+  source_tab_id: string;
+}
+
+export interface StatsTickPayload {
+  stats: MemoryStats;
+  focus: FocusSnapshot;
+}
+
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
 }
 
 export interface FocusSnapshot {
@@ -115,6 +135,7 @@ export interface BrowserSettings {
   idle_sleep_minutes: number;
   strict_popup_blocker: boolean;
   adblock_enabled: boolean;
+  adblock_paused_domains: string[];
   youtube_adblock_enabled: boolean;
   sponsorblock_enabled: boolean;
   hide_youtube_shorts: boolean;
@@ -178,6 +199,7 @@ export interface BrowserSnapshot {
   bitwarden_vault_awake: boolean;
   google_signed_in: boolean;
   last_blocked_popup: BlockedPopup | null;
+  pending_external_protocol: PendingExternalProtocol | null;
   stats: MemoryStats;
 }
 

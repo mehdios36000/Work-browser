@@ -71,7 +71,7 @@ impl HistoryState {
             return;
         }
         let clean_title = title.trim();
-        let mut g = self.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&self.inner);
         if let Some(existing) = g.entries.iter_mut().find(|e| e.url == clean_url) {
             existing.visit_count = existing.visit_count.saturating_add(1);
             existing.last_visited_ms = now_ms;
@@ -108,7 +108,7 @@ impl HistoryState {
         if clean_title.is_empty() || clean_title == "New Tab" {
             return;
         }
-        let mut g = self.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&self.inner);
         if let Some(existing) = g.entries.iter_mut().find(|e| e.url == clean_url) {
             if existing.title != clean_title {
                 existing.title = clean_title.to_string();
@@ -118,13 +118,13 @@ impl HistoryState {
     }
 
     pub fn search(&self, query: &str, limit: usize, now_ms: u64) -> Vec<HistoryEntry> {
-        let g = self.inner.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&self.inner);
         search_entries(&g.entries, query, limit, now_ms)
     }
 
     pub fn clear(&self, app: &AppHandle) {
         {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = crate::sync_util::lock_or_recover(&self.inner);
             g.entries.clear();
             g.dirty = true;
         }
@@ -135,7 +135,7 @@ impl HistoryState {
     /// visit counts and newer timestamps. Returns count of newly added entries.
     pub fn bulk_merge(&self, app: &AppHandle, incoming: Vec<(String, String, u32, u64)>) -> usize {
         let added = {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = crate::sync_util::lock_or_recover(&self.inner);
             let mut count = 0usize;
             for (url, title, visits, ts_ms) in incoming {
                 let clean_url = url.trim();
@@ -196,7 +196,7 @@ impl HistoryState {
 
     pub fn persist_if_dirty(&self, app: &AppHandle) {
         let snapshot: Option<Vec<HistoryEntry>> = {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = crate::sync_util::lock_or_recover(&self.inner);
             if !g.dirty {
                 return;
             }

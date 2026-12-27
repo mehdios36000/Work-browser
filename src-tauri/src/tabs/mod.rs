@@ -1,11 +1,22 @@
+pub mod extras;
+pub mod layout;
+pub mod split_peek;
+pub mod workspaces;
+
+pub use extras::*;
+pub use layout::*;
+pub use split_peek::*;
+pub use workspaces::*;
+
 use crate::adblock::{
     apply_content_blockers, build_find_in_page_js, build_media_control_js, build_playback_rate_js,
-    build_restore_scroll_js, dark_mode_toggle_js, eval_webview_js_string,
-    harden_external_auth_window, harden_external_tab_webview, open_webview_devtools,
-    query_webview_playing_audio, refresh_google_session_status, set_focus_content_blocker,
-    set_webview_muted, set_webview_page_zoom, sync_content_blockers_to_all_tabs,
-    youtube_clean_toggle_js, CLEAN_WEBVIEW_ENV_JS, PEEK_LINK_CLICK_JS, PIP_TOGGLE_JS,
-    READER_MODE_TOGGLE_JS, TAB_PAGE_STATE_JS, YOUTUBE_ADBLOCK_JS, YOUTUBE_SPONSORBLOCK_JS,
+    build_restore_scroll_js, capture_webview_interaction_state, dark_mode_toggle_js,
+    eval_webview_js_string, harden_external_auth_window, harden_external_tab_webview,
+    open_webview_devtools, query_webview_playing_audio, refresh_google_session_status,
+    restore_webview_interaction_state, set_focus_content_blocker, set_webview_muted,
+    set_webview_page_zoom, sync_content_blockers_to_all_tabs, youtube_clean_toggle_js,
+    CLEAN_WEBVIEW_ENV_JS, PEEK_LINK_CLICK_JS, PIP_TOGGLE_JS, READER_MODE_TOGGLE_JS,
+    TAB_PAGE_STATE_JS, YOUTUBE_ADBLOCK_JS, YOUTUBE_SPONSORBLOCK_JS,
 };
 use crate::bookmarks::BookmarkState;
 use crate::focus::{is_domain_focus_blocked, FocusSnapshot};
@@ -22,6 +33,7 @@ use crate::userscripts::UserscriptState;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
@@ -41,13 +53,13 @@ pub const SUBBAR_HEIGHT: f64 = 36.0;
 pub const SPLIT_DIVIDER_W: f64 = 6.0;
 pub const NEWTAB_URL: &str = "about:newtab";
 
-const MAX_CLOSED_TABS: usize = 30;
-const ZOOM_LEVELS: &[f64] = &[
+pub(crate) const MAX_CLOSED_TABS: usize = 30;
+pub(crate) const ZOOM_LEVELS: &[f64] = &[
     0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.33, 1.5, 1.75, 2.0, 2.5, 3.0,
 ];
-const SPEED_LEVELS: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+pub(crate) const SPEED_LEVELS: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
-const SAFARI_USER_AGENT: &str =
+pub(crate) const SAFARI_USER_AGENT: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15";
 
 pub fn now_ms() -> u64 {
@@ -64,7 +76,22 @@ pub struct DownloadItem {
     pub url: String,
     pub path: String,
     pub status: String, // "downloading" | "completed" | "failed"
+    pub size_bytes: Option<u64>,
     pub started_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PendingExternalProtocol {
+    pub id: u64,
+    pub url: String,
+    pub scheme: String,
+    pub source_tab_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StatsTickPayload {
+    pub stats: MemoryStats,
+    pub focus: FocusSnapshot,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -97,6 +124,7 @@ pub struct BrowserSnapshot {
     pub bitwarden_vault_awake: bool,
     pub google_signed_in: bool,
     pub last_blocked_popup: Option<BlockedPopup>,
+    pub pending_external_protocol: Option<PendingExternalProtocol>,
     pub stats: MemoryStats,
 }
 
@@ -125,6 +153,7 @@ pub struct BrowserInner {
     pub domain_zooms: HashMap<String, f64>,
     pub next_tab_num: u64,
     pub next_popup_id: u64,
+    pub next_protocol_id: u64,
     pub next_auth_win_num: u64,
     pub settings: BrowserSettings,
     pub overlay_open: bool,
@@ -137,6 +166,8 @@ pub struct BrowserInner {
     pub total_slept_count: u64,
     pub blocked_popups_count: u64,
     pub last_blocked_popup: Option<BlockedPopup>,
+    pub pending_external_protocol: Option<PendingExternalProtocol>,
+    pub tab_interaction_states: HashMap<String, Vec<u8>>,
     pub cached_app_rss_mb: f64,
     pub cached_system_free_mb: Option<f64>,
 }
@@ -144,6 +175,7 @@ pub struct BrowserInner {
 #[derive(Clone)]
 pub struct BrowserState {
     pub inner: Arc<Mutex<BrowserInner>>,
+    pub window_focused: Arc<AtomicBool>,
 }
 
 impl BrowserState {
@@ -270,6 +302,7 @@ impl BrowserState {
                 domain_zooms: saved.domain_zooms,
                 next_tab_num: saved.next_tab_num.max(2),
                 next_popup_id: 1,
+                next_protocol_id: 1,
                 next_auth_win_num: 1,
                 settings: saved.settings,
                 overlay_open: false,
@@ -282,6 +315,8 @@ impl BrowserState {
                 total_slept_count: 0,
                 blocked_popups_count: 0,
                 last_blocked_popup: None,
+                pending_external_protocol: None,
+                tab_interaction_states: HashMap::new(),
                 cached_app_rss_mb: 0.0,
                 cached_system_free_mb: None,
             }
@@ -332,6 +367,7 @@ impl BrowserState {
                 domain_zooms: HashMap::new(),
                 next_tab_num: 2,
                 next_popup_id: 1,
+                next_protocol_id: 1,
                 next_auth_win_num: 1,
                 settings: BrowserSettings::default(),
                 overlay_open: false,
@@ -344,6 +380,8 @@ impl BrowserState {
                 total_slept_count: 0,
                 blocked_popups_count: 0,
                 last_blocked_popup: None,
+                pending_external_protocol: None,
+                tab_interaction_states: HashMap::new(),
                 cached_app_rss_mb: 0.0,
                 cached_system_free_mb: None,
             }
@@ -351,11 +389,12 @@ impl BrowserState {
 
         Self {
             inner: Arc::new(Mutex::new(inner)),
+            window_focused: Arc::new(AtomicBool::new(true)),
         }
     }
 
     pub fn snapshot(&self) -> BrowserSnapshot {
-        let g = self.inner.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&self.inner);
         let awake_tabs = g
             .tabs
             .iter()
@@ -401,6 +440,7 @@ impl BrowserState {
             bitwarden_vault_awake: g.bitwarden_vault_awake,
             google_signed_in: g.google_signed_in,
             last_blocked_popup: g.last_blocked_popup.clone(),
+            pending_external_protocol: g.pending_external_protocol.clone(),
             stats: MemoryStats {
                 awake_tabs,
                 sleeping_tabs,
@@ -418,7 +458,7 @@ impl BrowserState {
 
     pub fn persist(&self, app: &AppHandle) {
         let persisted = {
-            let g = self.inner.lock().unwrap();
+            let g = crate::sync_util::lock_or_recover(&self.inner);
             // Never persist ephemeral private container tabs to disk
             let non_private_tabs: Vec<TabInfo> = g
                 .tabs
@@ -450,6 +490,52 @@ impl BrowserState {
             let _ = chrome.emit("browser-state", &snap);
         } else {
             let _ = app.emit("browser-state", &snap);
+        }
+    }
+
+    pub fn emit_stats(&self, app: &AppHandle) {
+        let payload = {
+            let g = crate::sync_util::lock_or_recover(&self.inner);
+            let awake_tabs = g
+                .tabs
+                .iter()
+                .filter(|t| t.status == TabStatus::Awake && t.url != NEWTAB_URL)
+                .count();
+            let sleeping_tabs = g
+                .tabs
+                .iter()
+                .filter(|t| t.status == TabStatus::Sleeping)
+                .count();
+            let remaining_secs = if g.focus_active {
+                g.focus_ends_at_ms.saturating_sub(now_ms()) / 1000
+            } else {
+                0
+            };
+            StatsTickPayload {
+                stats: MemoryStats {
+                    awake_tabs,
+                    sleeping_tabs,
+                    total_tabs: g.tabs.len(),
+                    max_awake_tabs: g.settings.max_awake_tabs,
+                    app_rss_mb: g.cached_app_rss_mb,
+                    system_free_mb: g.cached_system_free_mb,
+                    low_ram_active: g.low_ram_active,
+                    total_slept_count: g.total_slept_count,
+                    blocked_popups_count: g.blocked_popups_count,
+                    stripped_trackers_count: g.stripped_trackers_count,
+                },
+                focus: FocusSnapshot {
+                    active: g.focus_active,
+                    duration_mins: g.focus_duration_mins,
+                    remaining_secs,
+                    ends_at_ms: g.focus_ends_at_ms,
+                },
+            }
+        };
+        if let Some(chrome) = app.get_webview(CHROME_WEBVIEW_LABEL) {
+            let _ = chrome.emit("browser-stats", &payload);
+        } else {
+            let _ = app.emit("browser-stats", &payload);
         }
     }
 }
@@ -519,7 +605,7 @@ pub fn title_from_url(url_str: &str) -> String {
     url_str.to_string()
 }
 
-fn host_matches_keep_awake(url_str: &str, domains: &[String]) -> bool {
+pub(crate) fn host_matches_keep_awake(url_str: &str, domains: &[String]) -> bool {
     let Ok(parsed) = Url::parse(url_str) else {
         return false;
     };
@@ -533,226 +619,14 @@ fn host_matches_keep_awake(url_str: &str, domains: &[String]) -> bool {
     })
 }
 
-fn window_logical_size(app: &AppHandle) -> Option<(f64, f64)> {
-    let window = app.get_window(MAIN_WINDOW_LABEL)?;
-    let size = window.inner_size().ok()?;
-    let scale = window.scale_factor().unwrap_or(1.0);
-    let logical: LogicalSize<f64> = size.to_logical(scale);
-    Some((logical.width.max(320.0), logical.height.max(200.0)))
-}
 
-fn compute_bitwarden_drawer_geometry(window_w: f64, wide: bool) -> (f64, f64) {
-    let drawer_w = if wide {
-        (window_w * 0.72)
-            .clamp(720.0, 960.0)
-            .min((window_w - 180.0).max(400.0))
-    } else {
-        (window_w * 0.45)
-            .clamp(460.0, 620.0)
-            .min((window_w - 280.0).max(340.0))
-    };
-    // Give Bitwarden Web Vault a guaranteed >= 760px CSS viewport so its sidebar & table never clip
-    let page_zoom = (drawer_w / 760.0).clamp(0.72, 1.0);
-    (drawer_w, page_zoom)
-}
-
-fn host_key(url_str: &str) -> Option<String> {
+pub(crate) fn host_key(url_str: &str) -> Option<String> {
     Url::parse(url_str)
         .ok()
         .and_then(|u| u.host_str().map(|h| h.to_lowercase()))
 }
 
-fn unique_download_path(dir: &PathBuf, suggested: &str) -> PathBuf {
-    let clean_name = suggested
-        .rsplit(['/', '\\'])
-        .next()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("download");
-    let candidate = dir.join(clean_name);
-    if !candidate.exists() {
-        return candidate;
-    }
-    let stem = candidate
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("download");
-    let ext = candidate.extension().and_then(|s| s.to_str());
-    for i in 1..=999 {
-        let name = match ext {
-            Some(e) => format!("{stem} ({i}).{e}"),
-            None => format!("{stem} ({i})"),
-        };
-        let p = dir.join(name);
-        if !p.exists() {
-            return p;
-        }
-    }
-    candidate
-}
 
-fn compute_peek_geometry(w: f64, h: f64, top_h: f64) -> (f64, f64, f64, f64) {
-    let card_w = (w * 0.80)
-        .clamp(520.0, 1040.0)
-        .min((w - 48.0).max(320.0));
-    let card_x = ((w - card_w) / 2.0).max(16.0);
-    let card_header_h = 44.0;
-    let body_y = top_h + 24.0 + card_header_h;
-    let body_h = (h - body_y - 28.0).max(200.0);
-    (card_x, body_y, card_w, body_h)
-}
-
-/// Synchronizes bounds and visibility of the chrome webview, optional Bitwarden drawer,
-/// optional Hover Peek popover, optional Split View secondary pane, and all child tab webviews.
-pub fn sync_layout(app: &AppHandle) {
-    let Some((w, h)) = window_logical_size(app) else {
-        return;
-    };
-    let state = app.state::<BrowserState>();
-    let (
-        overlay_open,
-        peek_open,
-        bitwarden_drawer_open,
-        bitwarden_drawer_wide,
-        find_bar_open,
-        omnibox_suggestions_open,
-        chrome_menu_open,
-        show_bookmarks_bar,
-        active_web_tab_id,
-        split_tab_id,
-        split_web_tab_id,
-        split_ratio,
-        all_tab_ids,
-    ) = {
-        let g = state.inner.lock().unwrap();
-        let active_web = g.active_tab_id.as_ref().and_then(|aid| {
-            g.tabs.iter().find(|t| &t.id == aid).and_then(|t| {
-                if t.status == TabStatus::Awake && t.url != NEWTAB_URL {
-                    Some(t.id.clone())
-                } else {
-                    None
-                }
-            })
-        });
-        let valid_split = g.split_tab_id.as_ref().and_then(|sid| {
-            if g.active_tab_id.as_deref() == Some(sid.as_str()) {
-                return None;
-            }
-            g.tabs
-                .iter()
-                .find(|t| &t.id == sid && t.workspace_id == g.active_workspace_id)
-                .map(|t| t.id.clone())
-        });
-        let split_web = valid_split.as_ref().and_then(|sid| {
-            g.tabs.iter().find(|t| &t.id == sid).and_then(|t| {
-                if t.status == TabStatus::Awake && t.url != NEWTAB_URL {
-                    Some(t.id.clone())
-                } else {
-                    None
-                }
-            })
-        });
-        let ids: Vec<String> = g.tabs.iter().map(|t| t.id.clone()).collect();
-        (
-            g.overlay_open,
-            g.peek_url.is_some(),
-            g.bitwarden_drawer_open,
-            g.bitwarden_drawer_wide,
-            g.find_bar_open,
-            g.omnibox_suggestions_open,
-            g.chrome_menu_open,
-            g.settings.show_bookmarks_bar,
-            active_web,
-            valid_split,
-            split_web,
-            g.split_ratio.clamp(0.25, 0.75),
-            ids,
-        )
-    };
-
-    let show_peek = !overlay_open && peek_open;
-    let has_split = !overlay_open && !show_peek && split_tab_id.is_some();
-    let show_content =
-        !overlay_open && !show_peek && (active_web_tab_id.is_some() || split_web_tab_id.is_some());
-    let show_drawer = !overlay_open && !show_peek && bitwarden_drawer_open;
-    let (drawer_w, drawer_zoom) = if show_drawer {
-        compute_bitwarden_drawer_geometry(w, bitwarden_drawer_wide)
-    } else {
-        (0.0, 1.0)
-    };
-
-    let extra_top = (if find_bar_open && !overlay_open && !show_peek {
-        SUBBAR_HEIGHT
-    } else {
-        0.0
-    }) + (if omnibox_suggestions_open && !overlay_open {
-        SUBBAR_HEIGHT
-    } else {
-        0.0
-    }) + (if show_bookmarks_bar && !overlay_open && !show_peek {
-        BOOKMARKS_BAR_HEIGHT
-    } else {
-        0.0
-    });
-    let top_h = CHROME_HEIGHT + extra_top;
-    let content_w = (w - drawer_w).max(180.0);
-    let content_h = (h - top_h).max(1.0);
-
-    if let Some(chrome) = app.get_webview(CHROME_WEBVIEW_LABEL) {
-        // Keep chrome full-height when showing NewTab/Overlay, Hover Peek backdrop, Context Menu, or Split View
-        let target_h = if show_content && !has_split && !chrome_menu_open { top_h } else { h };
-        let _ = chrome.set_position(LogicalPosition::new(0.0, 0.0));
-        let _ = chrome.set_size(LogicalSize::new(w, target_h));
-    }
-
-    let left_w = if has_split {
-        let max_left = (content_w - 200.0 - SPLIT_DIVIDER_W).max(200.0);
-        (content_w * split_ratio - SPLIT_DIVIDER_W / 2.0).clamp(200.0, max_left)
-    } else {
-        content_w
-    };
-    let right_x = left_w + SPLIT_DIVIDER_W;
-    let right_w = (content_w - right_x).max(160.0);
-
-    for tab_id in all_tab_ids {
-        if let Some(wv) = app.get_webview(&tab_id) {
-            if !overlay_open && !show_peek && active_web_tab_id.as_deref() == Some(tab_id.as_str()) {
-                let _ = wv.set_position(LogicalPosition::new(0.0, top_h));
-                let _ = wv.set_size(LogicalSize::new(left_w, content_h));
-                let _ = wv.show();
-            } else if has_split && split_web_tab_id.as_deref() == Some(tab_id.as_str()) {
-                let _ = wv.set_position(LogicalPosition::new(right_x, top_h));
-                let _ = wv.set_size(LogicalSize::new(right_w, content_h));
-                let _ = wv.show();
-            } else {
-                let _ = wv.hide();
-            }
-        }
-    }
-
-    if let Some(bw_wv) = app.get_webview(BITWARDEN_WEBVIEW_LABEL) {
-        if show_drawer {
-            let _ = bw_wv.set_position(LogicalPosition::new(content_w, top_h));
-            let _ = bw_wv.set_size(LogicalSize::new(drawer_w, content_h));
-            set_webview_page_zoom(&bw_wv, drawer_zoom);
-            let _ = bw_wv.show();
-        } else {
-            let _ = bw_wv.hide();
-        }
-    }
-
-    if let Some(peek_wv) = app.get_webview(PEEK_WEBVIEW_LABEL) {
-        if show_peek {
-            let (px, py, pw, ph) = compute_peek_geometry(w, h, top_h);
-            let _ = peek_wv.set_position(LogicalPosition::new(px, py));
-            let _ = peek_wv.set_size(LogicalSize::new(pw, ph));
-            let _ = peek_wv.show();
-        } else {
-            let _ = peek_wv.hide();
-        }
-    }
-}
-
-/// Creates a child WKWebView for a tab if it does not already exist.
 pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Result<(), String> {
     if url_str == NEWTAB_URL {
         return Ok(());
@@ -782,7 +656,7 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
         ws_isolated_id,
     ) = {
         let state = app.state::<BrowserState>();
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         let saved_domain_zoom = host_key(url_str).and_then(|h| g.domain_zooms.get(&h).copied());
         let dark_on = host_matches_keep_awake(url_str, &g.settings.dark_mode_domains);
         let (muted, zoom, priv_flag, tab_ws_id) = g
@@ -906,12 +780,35 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
                 && scheme != "blob"
                 && scheme != "data"
             {
+                let scheme_lc = scheme.to_ascii_lowercase();
+                let is_safe_external = !scheme_lc.is_empty()
+                    && scheme_lc != "javascript"
+                    && scheme_lc != "file"
+                    && scheme_lc != "vbscript"
+                    && scheme_lc
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.');
+                if is_safe_external {
+                    let state = app_nav.state::<BrowserState>();
+                    {
+                        let mut g = crate::sync_util::lock_or_recover(&state.inner);
+                        let pid = g.next_protocol_id;
+                        g.next_protocol_id += 1;
+                        g.pending_external_protocol = Some(PendingExternalProtocol {
+                            id: pid,
+                            url: nav_url.to_string(),
+                            scheme: scheme_lc,
+                            source_tab_id: tab_id_nav.clone(),
+                        });
+                    }
+                    state.emit_state(&app_nav);
+                }
                 return false;
             }
             if scheme == "http" || scheme == "https" {
                 let state = app_nav.state::<BrowserState>();
                 let (blocked_host, changed) = {
-                    let mut g = state.inner.lock().unwrap();
+                    let mut g = crate::sync_util::lock_or_recover(&state.inner);
                     if g.focus_active
                         && is_domain_focus_blocked(
                             nav_url.as_str(),
@@ -979,7 +876,7 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
                     *destination = final_path.clone();
 
                     {
-                        let mut g = state.inner.lock().unwrap();
+                        let mut g = crate::sync_util::lock_or_recover(&state.inner);
                         let id = g.next_download_id;
                         g.next_download_id += 1;
                         g.downloads.insert(
@@ -990,6 +887,7 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
                                 url: url.to_string(),
                                 path: final_path.to_string_lossy().to_string(),
                                 status: "downloading".to_string(),
+                                size_bytes: None,
                                 started_at_ms: now_ms(),
                             },
                         );
@@ -1001,7 +899,7 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
                 DownloadEvent::Finished { url, path, success } => {
                     let url_s = url.to_string();
                     {
-                        let mut g = state.inner.lock().unwrap();
+                        let mut g = crate::sync_util::lock_or_recover(&state.inner);
                         let target_idx = g
                             .downloads
                             .iter()
@@ -1015,6 +913,7 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
                                 "failed".to_string()
                             };
                             if let Some(p) = path {
+                                item.size_bytes = std::fs::metadata(&p).ok().map(|m| m.len());
                                 item.path = p.to_string_lossy().to_string();
                                 if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
                                     item.filename = fname.to_string();
@@ -1033,7 +932,7 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
             let url_now = payload.url().to_string();
             let is_loading = matches!(payload.event(), tauri::webview::PageLoadEvent::Started);
             {
-                let mut g = state.inner.lock().unwrap();
+                let mut g = crate::sync_util::lock_or_recover(&state.inner);
                 if let Some(tab) = g.tabs.iter_mut().find(|t| t.id == tab_id_load) {
                     tab.loading = is_loading;
                     if is_loading {
@@ -1063,7 +962,7 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
                     }
                 }
                 {
-                    let mut g = state.inner.lock().unwrap();
+                    let mut g = crate::sync_util::lock_or_recover(&state.inner);
                     let domain_zoom = host_key(&loaded_url)
                         .and_then(|h| g.domain_zooms.get(&h).copied())
                         .unwrap_or(1.0);
@@ -1122,7 +1021,7 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
             let live_url = wv.url().ok().map(|u| u.to_string());
             let mut url_for_history: Option<String> = None;
             {
-                let mut g = state.inner.lock().unwrap();
+                let mut g = crate::sync_util::lock_or_recover(&state.inner);
                 if let Some(tab) = g.tabs.iter_mut().find(|t| t.id == tab_id_title) {
                     let clean = title.trim();
                     if !clean.is_empty() {
@@ -1148,7 +1047,7 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
         .on_new_window(move |target_url, features| {
             let state = app_popup.state::<BrowserState>();
             let (source_url, strict_mode) = {
-                let g = state.inner.lock().unwrap();
+                let g = crate::sync_util::lock_or_recover(&state.inner);
                 let src = g
                     .tabs
                     .iter()
@@ -1161,7 +1060,7 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
             match evaluate_popup(&target_url, &source_url, strict_mode) {
                 PopupDecision::OpenAuthPopup => {
                     let auth_label = {
-                        let mut g = state.inner.lock().unwrap();
+                        let mut g = crate::sync_util::lock_or_recover(&state.inner);
                         let num = g.next_auth_win_num;
                         g.next_auth_win_num += 1;
                         format!("auth-popup-{num}")
@@ -1221,7 +1120,7 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
                         .unwrap_or("unknown")
                         .to_string();
                     {
-                        let mut g = state.inner.lock().unwrap();
+                        let mut g = crate::sync_util::lock_or_recover(&state.inner);
                         g.blocked_popups_count += 1;
                         let popup_id = g.next_popup_id;
                         g.next_popup_id += 1;
@@ -1258,22 +1157,51 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
     if initial_muted {
         set_webview_muted(&webview, true);
     }
+    // Restore native back/forward + scroll state if this tab was previously put to sleep
+    let saved_interaction_state = {
+        let state = app.state::<BrowserState>();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
+        g.tab_interaction_states.remove(tab_id)
+    };
+    if let Some(bytes) = saved_interaction_state {
+        restore_webview_interaction_state(&webview, &bytes);
+    }
 
     Ok(())
 }
 
 /// Closes a child WKWebView so macOS reclaims its WebContent process memory immediately.
-fn destroy_tab_webview(app: &AppHandle, tab_id: &str) {
+/// When `save_state` is true (sleeping a tab), captures its native `interactionState` first.
+pub(crate) fn destroy_tab_webview_saving_state(app: &AppHandle, tab_id: &str, save_state: bool) {
     if let Some(wv) = app.get_webview(tab_id) {
+        if save_state {
+            if let Some(bytes) = capture_webview_interaction_state(&wv) {
+                let state = app.state::<BrowserState>();
+                let mut g = crate::sync_util::lock_or_recover(&state.inner);
+                g.tab_interaction_states.insert(tab_id.to_string(), bytes);
+            }
+        } else {
+            let state = app.state::<BrowserState>();
+            let mut g = crate::sync_util::lock_or_recover(&state.inner);
+            g.tab_interaction_states.remove(tab_id);
+        }
         let _ = wv.close();
+    } else if !save_state {
+        let state = app.state::<BrowserState>();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
+        g.tab_interaction_states.remove(tab_id);
     }
+}
+
+pub(crate) fn destroy_tab_webview(app: &AppHandle, tab_id: &str) {
+    destroy_tab_webview_saving_state(app, tab_id, false);
 }
 
 /// Enforces `settings.max_awake_tabs` using LRU eviction on non-protected inactive tabs.
 pub fn enforce_awake_cap(app: &AppHandle) -> usize {
     let state = app.state::<BrowserState>();
     let to_sleep: Vec<String> = {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         // Ensure split view always allows at least 2 awake tabs so both panes stay live
         let min_cap = if g.split_tab_id.is_some() { 2 } else { 1 };
         let cap = g.settings.max_awake_tabs.max(min_cap);
@@ -1324,7 +1252,7 @@ pub fn enforce_awake_cap(app: &AppHandle) -> usize {
 
     let count = to_sleep.len();
     for id in &to_sleep {
-        destroy_tab_webview(app, id);
+        destroy_tab_webview_saving_state(app, id, true);
     }
     if count > 0 {
         state.persist(app);
@@ -1338,7 +1266,7 @@ pub fn sleep_idle_tabs(app: &AppHandle) -> usize {
     let state = app.state::<BrowserState>();
     let now = now_ms();
     let to_sleep: Vec<String> = {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         if g.settings.idle_sleep_minutes == 0 {
             return 0;
         }
@@ -1372,7 +1300,7 @@ pub fn sleep_idle_tabs(app: &AppHandle) -> usize {
 
     let count = to_sleep.len();
     for id in &to_sleep {
-        destroy_tab_webview(app, id);
+        destroy_tab_webview_saving_state(app, id, true);
     }
     if count > 0 {
         state.persist(app);
@@ -1399,7 +1327,7 @@ pub fn create_tab_with_options_internal(
     let now = now_ms();
 
     let (tab_id, final_url) = {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         let id = format!("tab-{}", g.next_tab_num);
         g.next_tab_num += 1;
 
@@ -1484,7 +1412,7 @@ pub fn switch_tab_internal(app: &AppHandle, tab_id: &str) -> Result<(), String> 
     let now = now_ms();
 
     let target_ws: Option<String> = {
-        let g = state.inner.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&state.inner);
         g.tabs
             .iter()
             .find(|t| t.id == tab_id)
@@ -1496,7 +1424,7 @@ pub fn switch_tab_internal(app: &AppHandle, tab_id: &str) -> Result<(), String> 
 
     // If switching to a tab from another workspace (e.g., via Command Palette), switch workspace first
     let current_ws = {
-        let g = state.inner.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&state.inner);
         g.active_workspace_id.clone()
     };
     if tab_ws != current_ws {
@@ -1504,7 +1432,7 @@ pub fn switch_tab_internal(app: &AppHandle, tab_id: &str) -> Result<(), String> 
     }
 
     let (needs_wake_url, exists, prev_to_snapshot) = {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         let prev_active_for_snap = g.active_tab_id.clone().filter(|p| p != tab_id);
         // Stamp last_active_ms on previous active tab as we leave it
         if let Some(prev_id) = g.active_tab_id.clone() {
@@ -1584,7 +1512,7 @@ pub fn close_tab_internal(app: &AppHandle, tab_id: &str) -> Result<(), String> {
     let now = now_ms();
 
     let next_wake: Option<(String, String)> = {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         let Some(pos) = g.tabs.iter().position(|t| t.id == tab_id) else {
             return Ok(());
         };
@@ -1695,7 +1623,7 @@ pub fn navigate_active_internal(app: &AppHandle, raw_input: &str) -> Result<(), 
     let now = now_ms();
 
     let (tab_id, target_url, target_zoom) = {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         let engine = g.settings.search_engine.clone();
         let raw_url = normalize_input_to_url(raw_input, &engine);
         let url = if g.settings.strip_tracking_params && raw_url != NEWTAB_URL {
@@ -1762,7 +1690,7 @@ pub fn navigate_active_internal(app: &AppHandle, raw_input: &str) -> Result<(), 
 pub fn sleep_tab_internal(app: &AppHandle, tab_id: &str) {
     let state = app.state::<BrowserState>();
     let should_destroy = {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         if g.split_tab_id.as_deref() == Some(tab_id) {
             g.split_tab_id = None;
         }
@@ -1782,7 +1710,7 @@ pub fn sleep_tab_internal(app: &AppHandle, tab_id: &str) {
     };
 
     if should_destroy {
-        destroy_tab_webview(app, tab_id);
+        destroy_tab_webview_saving_state(app, tab_id, true);
         sync_layout(app);
         state.persist(app);
         state.emit_state(app);
@@ -1792,7 +1720,7 @@ pub fn sleep_tab_internal(app: &AppHandle, tab_id: &str) {
 pub fn sleep_all_inactive_internal(app: &AppHandle) -> usize {
     let state = app.state::<BrowserState>();
     let victims: Vec<String> = {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         let active_id = g.active_tab_id.clone();
         let split_id = g.split_tab_id.clone();
         let mut list = Vec::new();
@@ -1815,7 +1743,7 @@ pub fn sleep_all_inactive_internal(app: &AppHandle) -> usize {
 
     let count = victims.len();
     for id in &victims {
-        destroy_tab_webview(app, id);
+        destroy_tab_webview_saving_state(app, id, true);
     }
     if count > 0 {
         state.persist(app);
@@ -1827,7 +1755,7 @@ pub fn sleep_all_inactive_internal(app: &AppHandle) -> usize {
 pub fn toggle_pin_internal(app: &AppHandle, tab_id: &str) {
     let state = app.state::<BrowserState>();
     {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         if let Some(tab) = g.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.pinned = !tab.pinned;
         }
@@ -1839,7 +1767,7 @@ pub fn toggle_pin_internal(app: &AppHandle, tab_id: &str) {
 pub fn nav_action_internal(app: &AppHandle, action: &str) {
     let state = app.state::<BrowserState>();
     let active_id = {
-        let g = state.inner.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&state.inner);
         g.active_tab_id.clone()
     };
     let Some(tab_id) = active_id else {
@@ -1860,7 +1788,7 @@ pub fn nav_action_internal(app: &AppHandle, action: &str) {
 pub fn cycle_tab_internal(app: &AppHandle, delta: isize) {
     let state = app.state::<BrowserState>();
     let next_id = {
-        let g = state.inner.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&state.inner);
         let ws_tabs: Vec<&TabInfo> = g
             .tabs
             .iter()
@@ -1884,7 +1812,7 @@ pub fn cycle_tab_internal(app: &AppHandle, delta: isize) {
 pub fn switch_tab_by_index_internal(app: &AppHandle, index_1_based: usize) {
     let state = app.state::<BrowserState>();
     let target = {
-        let g = state.inner.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&state.inner);
         let ws_tabs: Vec<&TabInfo> = g
             .tabs
             .iter()
@@ -1910,7 +1838,7 @@ pub fn switch_tab_by_index_internal(app: &AppHandle, index_1_based: usize) {
 pub fn sleep_low_ram_tabs(app: &AppHandle) -> usize {
     let state = app.state::<BrowserState>();
     let victims: Vec<String> = {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         let active_id = g.active_tab_id.clone();
         let split_id = g.split_tab_id.clone();
         let keep_domains = g.settings.keep_awake_domains.clone();
@@ -1938,7 +1866,7 @@ pub fn sleep_low_ram_tabs(app: &AppHandle) -> usize {
 
     let count = victims.len();
     for id in &victims {
-        destroy_tab_webview(app, id);
+        destroy_tab_webview_saving_state(app, id, true);
     }
     if count > 0 {
         state.persist(app);
@@ -1956,7 +1884,7 @@ pub fn toggle_pip_internal(app: &AppHandle) {
 pub fn toggle_mute_tab_internal(app: &AppHandle, tab_id: &str) {
     let state = app.state::<BrowserState>();
     let next_muted = {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         if let Some(tab) = g.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.muted = !tab.muted;
             Some(tab.muted)
@@ -1974,12 +1902,14 @@ pub fn toggle_mute_tab_internal(app: &AppHandle, tab_id: &str) {
 
 /// Syncs SPA URL updates (YouTube / Chess.com pushState), SponsorBlock, tab audio badges,
 /// RAM telemetry, low-RAM auto-sleep, and idle tab sweeps.
+/// Throttles polling when the main window is unfocused to save CPU & battery.
 pub fn background_tick(app: &AppHandle, tick_num: u64) {
     let state = app.state::<BrowserState>();
+    let is_focused = state.window_focused.load(Ordering::Relaxed);
 
     // Every tick (~2s): check active tab URL for SPA pushState changes & SponsorBlock sync
     let (active_tab_id, awake_web_ids) = {
-        let g = state.inner.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&state.inner);
         let awake_ids: Vec<String> = g
             .tabs
             .iter()
@@ -1991,14 +1921,14 @@ pub fn background_tick(app: &AppHandle, tick_num: u64) {
     let mut url_changed = false;
     let mut changed_tab_url: Option<(String, String, String, bool)> = None;
     if let Some(ref aid) = active_tab_id {
-        if tick_num % 2 == 0 {
+        if is_focused && tick_num % 2 == 0 {
             snapshot_tab_page_state(app, aid);
         }
         if let Some(wv) = app.get_webview(aid) {
             if let Ok(live_url) = wv.url() {
                 let s = live_url.to_string();
                 if s.starts_with("http://") || s.starts_with("https://") {
-                    let mut g = state.inner.lock().unwrap();
+                    let mut g = crate::sync_util::lock_or_recover(&state.inner);
                     if let Some(tab) = g.tabs.iter_mut().find(|t| &t.id == aid) {
                         if tab.url != s {
                             tab.url = s.clone();
@@ -2024,7 +1954,7 @@ pub fn background_tick(app: &AppHandle, tick_num: u64) {
     // Focus / Pomodoro Timer check (ticks every ~2s while active)
     let mut focus_updated = false;
     {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         if g.focus_active {
             if now_ms() >= g.focus_ends_at_ms {
                 g.focus_active = false;
@@ -2039,8 +1969,9 @@ pub fn background_tick(app: &AppHandle, tick_num: u64) {
         }
     }
 
-    // Every tick (~2s): refresh native WebKit audio playback state for awake web tabs
-    if !awake_web_ids.is_empty() {
+    // Refresh native WebKit audio playback state (~2s when focused, ~6s when unfocused)
+    let poll_audio = is_focused || tick_num % 3 == 0;
+    if poll_audio && !awake_web_ids.is_empty() {
         let app_audio = app.clone();
         let _ = app.run_on_main_thread(move || {
             for tid in awake_web_ids {
@@ -2051,13 +1982,14 @@ pub fn background_tick(app: &AppHandle, tick_num: u64) {
         });
     }
 
-    // Every 3 ticks (~6s): refresh RAM telemetry & enforce Auto-Sleep on Low Mac RAM
+    // Refresh RAM telemetry & enforce Auto-Sleep on Low Mac RAM (~6s focused, ~30s unfocused)
     let mut stats_updated = false;
-    if tick_num % 3 == 0 {
+    let stats_interval = if is_focused { 3 } else { 15 };
+    if tick_num % stats_interval == 0 {
         let app_rss = read_app_rss_mb();
         let sys_free = read_macos_available_mb();
         let should_low_ram_sleep = {
-            let mut g = state.inner.lock().unwrap();
+            let mut g = crate::sync_util::lock_or_recover(&state.inner);
             g.cached_app_rss_mb = app_rss;
             g.cached_system_free_mb = sys_free;
             let threshold = g.settings.low_ram_sleep_mb;
@@ -2090,8 +2022,19 @@ pub fn background_tick(app: &AppHandle, tick_num: u64) {
         });
     }
 
-    if url_changed || stats_updated || focus_updated {
+    // Every 15 ticks (~30s): auto-lock Bitwarden CLI session after 15 minutes idle
+    if tick_num % 15 == 0 {
+        if let Some(bw) = app.try_state::<crate::bitwarden::BitwardenState>() {
+            if bw.auto_lock_if_idle(now_ms(), 15 * 60 * 1000) {
+                emit_toast(app, "Bitwarden vault auto-locked after inactivity");
+            }
+        }
+    }
+
+    if url_changed {
         state.emit_state(app);
+    } else if stats_updated || focus_updated {
+        state.emit_stats(app);
     }
 }
 
@@ -2109,7 +2052,7 @@ pub fn update_settings_internal(app: &AppHandle, new_settings: BrowserSettings) 
         focus_domains,
         awake_tabs,
     ) = {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         let bw_url = if new_settings.bitwarden_url.trim().is_empty() {
             "https://vault.bitwarden.com".to_string()
         } else {
@@ -2120,6 +2063,7 @@ pub fn update_settings_internal(app: &AppHandle, new_settings: BrowserSettings) 
             idle_sleep_minutes: new_settings.idle_sleep_minutes.min(180),
             strict_popup_blocker: new_settings.strict_popup_blocker,
             adblock_enabled: new_settings.adblock_enabled,
+            adblock_paused_domains: new_settings.adblock_paused_domains,
             youtube_adblock_enabled: new_settings.youtube_adblock_enabled,
             sponsorblock_enabled: new_settings.sponsorblock_enabled,
             hide_youtube_shorts: new_settings.hide_youtube_shorts,
@@ -2186,49 +2130,11 @@ pub fn update_settings_internal(app: &AppHandle, new_settings: BrowserSettings) 
     state.emit_state(app);
 }
 
-pub fn set_overlay_panel_internal(app: &AppHandle, panel: &str) {
-    let normalized = match panel {
-        "settings" => "settings",
-        "bitwarden" => "bitwarden",
-        "palette" => "palette",
-        _ => "none",
-    };
-    let state = app.state::<BrowserState>();
-    {
-        let mut g = state.inner.lock().unwrap();
-        g.overlay_panel = normalized.to_string();
-        g.overlay_open = normalized != "none";
-        if g.overlay_open {
-            // Only hide the Bitwarden Web Vault drawer (never destroy it so login persists!)
-            g.bitwarden_drawer_open = false;
-            g.omnibox_suggestions_open = false;
-        }
-    }
-    sync_layout(app);
-    state.emit_state(app);
-}
 
-pub fn set_omnibox_suggestions_open_internal(app: &AppHandle, open: bool) {
-    let state = app.state::<BrowserState>();
-    let changed = {
-        let mut g = state.inner.lock().unwrap();
-        if g.omnibox_suggestions_open != open {
-            g.omnibox_suggestions_open = open;
-            true
-        } else {
-            false
-        }
-    };
-    if changed {
-        sync_layout(app);
-    }
-}
-
-/// Reopens the most recently closed tab (preferring the active workspace, falling back to any space).
 pub fn reopen_closed_tab_internal(app: &AppHandle) -> Result<Option<String>, String> {
     let state = app.state::<BrowserState>();
     let popped = {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         let active_ws = g.active_workspace_id.clone();
         if let Some(idx) = g
             .closed_tabs
@@ -2249,1100 +2155,6 @@ pub fn reopen_closed_tab_internal(app: &AppHandle) -> Result<Option<String>, Str
 
 // ─── Workspaces / Tab Spaces ───
 
-pub fn switch_workspace_internal(app: &AppHandle, workspace_id: &str) -> Result<(), String> {
-    let state = app.state::<BrowserState>();
-    let now = now_ms();
-
-    let (slept_ids, wake_target) = {
-        let mut g = state.inner.lock().unwrap();
-        if g.active_workspace_id == workspace_id {
-            return Ok(());
-        }
-        if !g.workspaces.iter().any(|w| w.id == workspace_id) {
-            return Err(format!("Workspace not found: {workspace_id}"));
-        }
-
-        // Remember active tab in old workspace
-        let old_ws_id = g.active_workspace_id.clone();
-        let old_active = g.active_tab_id.clone();
-        if let Some(old_ws) = g.workspaces.iter_mut().find(|w| w.id == old_ws_id) {
-            old_ws.active_tab_id = old_active;
-        }
-
-        // Clear transient split & find bar when changing spaces
-        g.split_tab_id = None;
-        g.find_bar_open = false;
-        g.omnibox_suggestions_open = false;
-
-        // Sleep all eligible awake tabs in the old workspace to free RAM immediately
-        let mut victims: Vec<String> = Vec::new();
-        for tab in &mut g.tabs {
-            if tab.workspace_id == old_ws_id
-                && tab.status == TabStatus::Awake
-                && tab.url != NEWTAB_URL
-                && !tab.pinned
-                && !(tab.playing_audio && !tab.muted)
-            {
-                tab.status = TabStatus::Sleeping;
-                tab.loading = false;
-                tab.playing_audio = false;
-                victims.push(tab.id.clone());
-            }
-        }
-        g.total_slept_count += victims.len() as u64;
-
-        g.active_workspace_id = workspace_id.to_string();
-
-        // Ensure target workspace has at least one tab
-        if !g.tabs.iter().any(|t| t.workspace_id == workspace_id) {
-            let new_id = format!("tab-{}", g.next_tab_num);
-            g.next_tab_num += 1;
-            g.tabs.push(TabInfo {
-                id: new_id.clone(),
-                url: NEWTAB_URL.to_string(),
-                title: "New Tab".to_string(),
-                status: TabStatus::Awake,
-                pinned: false,
-                loading: false,
-                playing_audio: false,
-                muted: false,
-                workspace_id: workspace_id.to_string(),
-                zoom: 1.0,
-                private: false,
-                reader_mode: false,
-                playback_rate: 1.0,
-                keep_awake: false,
-                scroll_y: 0.0,
-                has_dirty_form: false,
-                last_active_ms: now,
-            });
-            if let Some(ws) = g.workspaces.iter_mut().find(|w| w.id == workspace_id) {
-                ws.active_tab_id = Some(new_id.clone());
-            }
-            g.active_tab_id = Some(new_id);
-            g.overlay_open = false;
-            g.overlay_panel = "none".to_string();
-            (victims, None)
-        } else {
-            let preferred = g
-                .workspaces
-                .iter()
-                .find(|w| w.id == workspace_id)
-                .and_then(|w| w.active_tab_id.clone())
-                .filter(|aid| {
-                    g.tabs
-                        .iter()
-                        .any(|t| &t.id == aid && t.workspace_id == workspace_id)
-                })
-                .or_else(|| {
-                    g.tabs
-                        .iter()
-                        .find(|t| t.workspace_id == workspace_id)
-                        .map(|t| t.id.clone())
-                });
-
-            let mut wake: Option<(String, String)> = None;
-            if let Some(ref tid) = preferred {
-                if let Some(tab) = g.tabs.iter_mut().find(|t| &t.id == tid) {
-                    tab.last_active_ms = now;
-                    if tab.url != NEWTAB_URL {
-                        tab.status = TabStatus::Awake;
-                        wake = Some((tab.id.clone(), tab.url.clone()));
-                    }
-                }
-            }
-            g.active_tab_id = preferred.clone();
-            if let Some(ws) = g.workspaces.iter_mut().find(|w| w.id == workspace_id) {
-                ws.active_tab_id = preferred;
-            }
-            g.overlay_open = false;
-            g.overlay_panel = "none".to_string();
-            (victims, wake)
-        }
-    };
-
-    for id in &slept_ids {
-        destroy_tab_webview(app, id);
-    }
-
-    if let Some((wake_id, wake_url)) = wake_target {
-        ensure_tab_webview(app, &wake_id, &wake_url)?;
-        enforce_awake_cap(app);
-    }
-
-    sync_layout(app);
-    state.persist(app);
-    state.emit_state(app);
-    Ok(())
-}
-
-pub fn create_workspace_internal(
-    app: &AppHandle,
-    name: String,
-    color: Option<String>,
-) -> Result<String, String> {
-    let clean_name = name.trim();
-    if clean_name.is_empty() {
-        return Err("Workspace name cannot be empty.".to_string());
-    }
-    let palette = ["#38bdf8", "#a78bfa", "#34d399", "#fbbf24", "#f472b6", "#fb923c"];
-    let state = app.state::<BrowserState>();
-    let ws_id = {
-        let mut g = state.inner.lock().unwrap();
-        let num = g.next_workspace_num;
-        g.next_workspace_num += 1;
-        let id = format!("ws-{num}");
-        let chosen_color = color
-            .filter(|c| !c.trim().is_empty())
-            .unwrap_or_else(|| palette[(num as usize) % palette.len()].to_string());
-        g.workspaces.push(Workspace {
-            id: id.clone(),
-            name: clean_name.to_string(),
-            color: chosen_color,
-            active_tab_id: None,
-            isolated_profile: true,
-        });
-        id
-    };
-    switch_workspace_internal(app, &ws_id)?;
-    Ok(ws_id)
-}
-
-pub fn rename_workspace_internal(
-    app: &AppHandle,
-    workspace_id: &str,
-    name: String,
-) -> Result<(), String> {
-    let clean = name.trim();
-    if clean.is_empty() {
-        return Err("Workspace name cannot be empty.".to_string());
-    }
-    let state = app.state::<BrowserState>();
-    {
-        let mut g = state.inner.lock().unwrap();
-        let Some(ws) = g.workspaces.iter_mut().find(|w| w.id == workspace_id) else {
-            return Err("Workspace not found.".to_string());
-        };
-        ws.name = clean.to_string();
-    }
-    state.persist(app);
-    state.emit_state(app);
-    Ok(())
-}
-
-pub fn delete_workspace_internal(app: &AppHandle, workspace_id: &str) -> Result<(), String> {
-    let state = app.state::<BrowserState>();
-    let fallback_ws = {
-        let g = state.inner.lock().unwrap();
-        if g.workspaces.len() <= 1 {
-            return Err("Cannot delete the last workspace.".to_string());
-        }
-        g.workspaces
-            .iter()
-            .find(|w| w.id != workspace_id)
-            .map(|w| w.id.clone())
-            .ok_or_else(|| "No fallback workspace".to_string())?
-    };
-
-    let was_active = {
-        let g = state.inner.lock().unwrap();
-        g.active_workspace_id == workspace_id
-    };
-    if was_active {
-        switch_workspace_internal(app, &fallback_ws)?;
-    }
-
-    let slept_ids: Vec<String> = {
-        let mut g = state.inner.lock().unwrap();
-        let active_id = g.active_tab_id.clone();
-        let mut victims = Vec::new();
-        for tab in &mut g.tabs {
-            if tab.workspace_id == workspace_id {
-                tab.workspace_id = fallback_ws.clone();
-                if tab.status == TabStatus::Awake
-                    && tab.url != NEWTAB_URL
-                    && active_id.as_deref() != Some(tab.id.as_str())
-                {
-                    tab.status = TabStatus::Sleeping;
-                    tab.loading = false;
-                    tab.playing_audio = false;
-                    victims.push(tab.id.clone());
-                }
-            }
-        }
-        g.workspaces.retain(|w| w.id != workspace_id);
-        victims
-    };
-
-    for id in &slept_ids {
-        destroy_tab_webview(app, id);
-    }
-    sync_layout(app);
-    state.persist(app);
-    state.emit_state(app);
-    Ok(())
-}
-
-pub fn move_tab_to_workspace_internal(
-    app: &AppHandle,
-    tab_id: &str,
-    target_workspace_id: &str,
-) -> Result<(), String> {
-    let state = app.state::<BrowserState>();
-    let now = now_ms();
-    let (sleep_moved, next_wake) = {
-        let mut g = state.inner.lock().unwrap();
-        if !g.workspaces.iter().any(|w| w.id == target_workspace_id) {
-            return Err("Target workspace not found.".to_string());
-        }
-        let active_ws = g.active_workspace_id.clone();
-        let mut should_sleep_moved = false;
-        let Some(tab) = g.tabs.iter_mut().find(|t| t.id == tab_id) else {
-            return Err("Tab not found.".to_string());
-        };
-        if tab.workspace_id == target_workspace_id {
-            return Ok(());
-        }
-        tab.workspace_id = target_workspace_id.to_string();
-        if target_workspace_id != active_ws
-            && tab.status == TabStatus::Awake
-            && tab.url != NEWTAB_URL
-            && !tab.pinned
-            && !(tab.playing_audio && !tab.muted)
-        {
-            tab.status = TabStatus::Sleeping;
-            tab.loading = false;
-            tab.playing_audio = false;
-            should_sleep_moved = true;
-            g.total_slept_count += 1;
-        }
-
-        if g.split_tab_id.as_deref() == Some(tab_id) && target_workspace_id != active_ws {
-            g.split_tab_id = None;
-        }
-
-        let mut wake: Option<(String, String)> = None;
-        if g.active_tab_id.as_deref() == Some(tab_id) && target_workspace_id != active_ws {
-            if let Some(next) = g.tabs.iter_mut().find(|t| t.workspace_id == active_ws) {
-                next.last_active_ms = now;
-                let nid = next.id.clone();
-                if next.url != NEWTAB_URL {
-                    next.status = TabStatus::Awake;
-                    wake = Some((nid.clone(), next.url.clone()));
-                }
-                g.active_tab_id = Some(nid.clone());
-                if let Some(ws) = g.workspaces.iter_mut().find(|w| w.id == active_ws) {
-                    ws.active_tab_id = Some(nid);
-                }
-            } else {
-                let new_id = format!("tab-{}", g.next_tab_num);
-                g.next_tab_num += 1;
-                g.tabs.push(TabInfo {
-                    id: new_id.clone(),
-                    url: NEWTAB_URL.to_string(),
-                    title: "New Tab".to_string(),
-                    status: TabStatus::Awake,
-                    pinned: false,
-                    loading: false,
-                    playing_audio: false,
-                    muted: false,
-                    workspace_id: active_ws.clone(),
-                    zoom: 1.0,
-                    private: false,
-                    reader_mode: false,
-                    playback_rate: 1.0,
-                    keep_awake: false,
-                    scroll_y: 0.0,
-                    has_dirty_form: false,
-                    last_active_ms: now,
-                });
-                g.active_tab_id = Some(new_id.clone());
-                if let Some(ws) = g.workspaces.iter_mut().find(|w| w.id == active_ws) {
-                    ws.active_tab_id = Some(new_id);
-                }
-            }
-        }
-
-        (should_sleep_moved, wake)
-    };
-
-    if sleep_moved {
-        destroy_tab_webview(app, tab_id);
-    }
-    if let Some((wid, wurl)) = next_wake {
-        ensure_tab_webview(app, &wid, &wurl)?;
-        enforce_awake_cap(app);
-    }
-
-    sync_layout(app);
-    state.persist(app);
-    state.emit_state(app);
-    Ok(())
-}
-
-pub fn cycle_workspace_internal(app: &AppHandle, delta: isize) {
-    let state = app.state::<BrowserState>();
-    let target = {
-        let g = state.inner.lock().unwrap();
-        if g.workspaces.len() <= 1 {
-            return;
-        }
-        let cur = g
-            .workspaces
-            .iter()
-            .position(|w| w.id == g.active_workspace_id)
-            .unwrap_or(0) as isize;
-        let len = g.workspaces.len() as isize;
-        let next = ((cur + delta) % len + len) % len;
-        g.workspaces[next as usize].id.clone()
-    };
-    let _ = switch_workspace_internal(app, &target);
-}
-
-// ─── Split View (2 WebViews Side-by-Side) ───
-
-pub fn set_split_tab_internal(app: &AppHandle, tab_id: Option<String>) -> Result<(), String> {
-    let state = app.state::<BrowserState>();
-    let now = now_ms();
-
-    let Some(tid) = tab_id else {
-        {
-            let mut g = state.inner.lock().unwrap();
-            g.split_tab_id = None;
-        }
-        sync_layout(app);
-        state.emit_state(app);
-        return Ok(());
-    };
-
-    let wake_url: Option<String> = {
-        let mut g = state.inner.lock().unwrap();
-        if g.active_tab_id.as_deref() == Some(tid.as_str()) {
-            // Clicking split on active tab closes split view if open
-            g.split_tab_id = None;
-            None
-        } else {
-            let active_ws = g.active_workspace_id.clone();
-            let Some(tab) = g
-                .tabs
-                .iter_mut()
-                .find(|t| t.id == tid && t.workspace_id == active_ws)
-            else {
-                return Err("Split tab must belong to the active workspace.".to_string());
-            };
-            tab.last_active_ms = now;
-            let wake = if tab.url != NEWTAB_URL {
-                tab.status = TabStatus::Awake;
-                Some(tab.url.clone())
-            } else {
-                None
-            };
-            g.split_tab_id = Some(tid.clone());
-            g.overlay_open = false;
-            g.overlay_panel = "none".to_string();
-            wake
-        }
-    };
-
-    if let Some(url) = wake_url {
-        ensure_tab_webview(app, &tid, &url)?;
-        enforce_awake_cap(app);
-    }
-
-    sync_layout(app);
-    state.emit_state(app);
-    Ok(())
-}
-
-pub fn toggle_split_view_internal(app: &AppHandle) -> Result<(), String> {
-    let state = app.state::<BrowserState>();
-    let (already_split, candidate) = {
-        let g = state.inner.lock().unwrap();
-        if g.split_tab_id.is_some() {
-            (true, None)
-        } else {
-            let active_id = g.active_tab_id.as_deref();
-            let active_ws = g.active_workspace_id.as_str();
-            // Pick the most recently used other tab in the active workspace (preferring web tabs)
-            let best = g
-                .tabs
-                .iter()
-                .filter(|t| t.workspace_id == active_ws && Some(t.id.as_str()) != active_id)
-                .max_by_key(|t| (t.url != NEWTAB_URL, t.last_active_ms))
-                .map(|t| t.id.clone());
-            (false, best)
-        }
-    };
-
-    if already_split {
-        set_split_tab_internal(app, None)
-    } else if let Some(cid) = candidate {
-        set_split_tab_internal(app, Some(cid))
-    } else {
-        // Spawn a companion New Tab and place it in the right pane
-        let new_id = create_tab_internal(app, None, false)?;
-        set_split_tab_internal(app, Some(new_id))
-    }
-}
-
-pub fn swap_split_panes_internal(app: &AppHandle) {
-    let state = app.state::<BrowserState>();
-    {
-        let mut g = state.inner.lock().unwrap();
-        if g.split_tab_id.is_some() && g.active_tab_id.is_some() {
-            let prev_active = g.active_tab_id.take();
-            let prev_split = g.split_tab_id.take();
-            g.active_tab_id = prev_split.clone();
-            g.split_tab_id = prev_active;
-            let active_ws = g.active_workspace_id.clone();
-            if let Some(ws) = g.workspaces.iter_mut().find(|w| w.id == active_ws) {
-                ws.active_tab_id = prev_split;
-            }
-        }
-    }
-    sync_layout(app);
-    state.emit_state(app);
-}
-
-pub fn set_split_ratio_internal(app: &AppHandle, ratio: f64) {
-    let state = app.state::<BrowserState>();
-    let clamped = ratio.clamp(0.25, 0.75);
-    {
-        let mut g = state.inner.lock().unwrap();
-        g.split_ratio = clamped;
-    }
-    sync_layout(app);
-}
-
-// ─── Page Zoom (⌘+, ⌘-, ⌘0) ───
-
-pub fn adjust_zoom_internal(app: &AppHandle, delta: i32) {
-    let state = app.state::<BrowserState>();
-    let target: Option<(String, f64)> = {
-        let mut g = state.inner.lock().unwrap();
-        let Some(active_id) = g.active_tab_id.clone() else {
-            return;
-        };
-        let Some(tab) = g.tabs.iter_mut().find(|t| t.id == active_id) else {
-            return;
-        };
-        if tab.url == NEWTAB_URL || tab.status != TabStatus::Awake {
-            return;
-        }
-        let next_zoom = if delta == 0 {
-            1.0
-        } else {
-            let cur = tab.zoom;
-            if delta > 0 {
-                ZOOM_LEVELS
-                    .iter()
-                    .copied()
-                    .find(|&z| z > cur + 0.01)
-                    .unwrap_or(*ZOOM_LEVELS.last().unwrap())
-            } else {
-                ZOOM_LEVELS
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|&z| z < cur - 0.01)
-                    .unwrap_or(ZOOM_LEVELS[0])
-            }
-        };
-        tab.zoom = next_zoom;
-        let url_copy = tab.url.clone();
-        if let Some(host) = host_key(&url_copy) {
-            if (next_zoom - 1.0).abs() < 0.005 {
-                g.domain_zooms.remove(&host);
-            } else {
-                g.domain_zooms.insert(host, next_zoom);
-            }
-        }
-        Some((active_id, next_zoom))
-    };
-
-    if let Some((tab_id, zoom)) = target {
-        if let Some(wv) = app.get_webview(&tab_id) {
-            set_webview_page_zoom(&wv, zoom);
-        }
-        state.persist(app);
-        state.emit_state(app);
-    }
-}
-
-// ─── Find in Page (⌘F, ⌘G, ⌘⇧G) ───
-
-pub fn set_find_bar_open_internal(app: &AppHandle, open: bool) {
-    let state = app.state::<BrowserState>();
-    let active_id = {
-        let mut g = state.inner.lock().unwrap();
-        g.find_bar_open = open;
-        if open {
-            g.overlay_open = false;
-            g.overlay_panel = "none".to_string();
-        }
-        g.active_tab_id.clone()
-    };
-
-    if !open {
-        if let Some(tid) = active_id {
-            if let Some(wv) = app.get_webview(&tid) {
-                let clear_js = build_find_in_page_js("", 0, true);
-                let _ = wv.eval(&clear_js);
-            }
-        }
-    }
-
-    sync_layout(app);
-    state.emit_state(app);
-
-    if open {
-        if let Some(chrome) = app.get_webview(CHROME_WEBVIEW_LABEL) {
-            let _ = chrome.set_focus();
-            let _ = chrome.emit("focus-find", ());
-        }
-    }
-}
-
-pub fn find_in_page_internal(app: &AppHandle, query: String, direction: i32, reset: bool) {
-    let state = app.state::<BrowserState>();
-    let active_id = {
-        let g = state.inner.lock().unwrap();
-        g.active_tab_id.clone()
-    };
-    let Some(tab_id) = active_id else {
-        return;
-    };
-    let Some(wv) = app.get_webview(&tab_id) else {
-        if let Some(chrome) = app.get_webview(CHROME_WEBVIEW_LABEL) {
-            let _ = chrome.emit("find-results", FindResultsPayload { current: 0, total: 0 });
-        }
-        return;
-    };
-
-    let js = build_find_in_page_js(&query, direction, reset);
-    let app_cb = app.clone();
-    eval_webview_js_string(&wv, js, move |res| {
-        let payload = res
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .map(|v| FindResultsPayload {
-                current: v.get("current").and_then(|n| n.as_u64()).unwrap_or(0) as usize,
-                total: v.get("total").and_then(|n| n.as_u64()).unwrap_or(0) as usize,
-            })
-            .unwrap_or(FindResultsPayload { current: 0, total: 0 });
-
-        if let Some(chrome) = app_cb.get_webview(CHROME_WEBVIEW_LABEL) {
-            let _ = chrome.emit("find-results", payload);
-        }
-    });
-}
-
-/// Opens or hides the docked Bitwarden Web Vault side-drawer.
-/// Hiding keeps the WKWebView warm in memory so your Bitwarden login & unlocked vault stay
-/// connected instantly on reopen. Use `sleep_bitwarden_drawer_internal` to explicitly unload it.
-pub fn set_bitwarden_drawer_internal(app: &AppHandle, open: bool) -> Result<(), String> {
-    let state = app.state::<BrowserState>();
-    let (bw_url_str, wide) = {
-        let mut g = state.inner.lock().unwrap();
-        g.bitwarden_drawer_open = open;
-        if open {
-            g.overlay_open = false;
-            g.overlay_panel = "none".to_string();
-        }
-        (g.settings.bitwarden_url.clone(), g.bitwarden_drawer_wide)
-    };
-
-    if open && app.get_webview(BITWARDEN_WEBVIEW_LABEL).is_none() {
-        let parsed = Url::parse(&bw_url_str)
-            .or_else(|_| Url::parse("https://vault.bitwarden.com"))
-            .map_err(|e| format!("Invalid Bitwarden URL: {e}"))?;
-        let window = app
-            .get_window(MAIN_WINDOW_LABEL)
-            .ok_or_else(|| "Main window missing".to_string())?;
-        let (w, h) = window_logical_size(app).unwrap_or((1280.0, 820.0));
-        let (drawer_w, drawer_zoom) = compute_bitwarden_drawer_geometry(w, wide);
-
-        let app_popup = app.clone();
-        let builder = WebviewBuilder::new(BITWARDEN_WEBVIEW_LABEL, WebviewUrl::External(parsed))
-            .user_agent(SAFARI_USER_AGENT)
-            .initialization_script(CLEAN_WEBVIEW_ENV_JS)
-            .on_new_window(move |target_url, features| {
-                let st = app_popup.state::<BrowserState>();
-                let auth_label = {
-                    let mut g = st.inner.lock().unwrap();
-                    let n = g.next_auth_win_num;
-                    g.next_auth_win_num += 1;
-                    format!("auth-popup-{n}")
-                };
-                let blank_url: Url = "about:blank".parse().unwrap();
-                if let Ok(win) = WebviewWindowBuilder::new(
-                    &app_popup,
-                    &auth_label,
-                    WebviewUrl::External(blank_url),
-                )
-                .window_features(features)
-                .user_agent(SAFARI_USER_AGENT)
-                .initialization_script(CLEAN_WEBVIEW_ENV_JS)
-                .title(target_url.as_str())
-                .inner_size(520.0, 680.0)
-                .center()
-                .build()
-                {
-                    harden_external_auth_window(&win);
-                    return NewWindowResponse::Create { window: win };
-                }
-                NewWindowResponse::Deny
-            });
-
-        let bw_wv = window
-            .add_child(
-                builder,
-                LogicalPosition::new((w - drawer_w).max(180.0), CHROME_HEIGHT),
-                LogicalSize::new(drawer_w, (h - CHROME_HEIGHT).max(1.0)),
-            )
-            .map_err(|e| format!("Failed to open Bitwarden Web Vault: {e}"))?;
-        harden_external_tab_webview(&bw_wv);
-        set_webview_page_zoom(&bw_wv, drawer_zoom);
-        {
-            let mut g = state.inner.lock().unwrap();
-            g.bitwarden_vault_awake = true;
-        }
-    }
-
-    sync_layout(app);
-    state.emit_state(app);
-    Ok(())
-}
-
-/// Explicitly closes & destroys the Bitwarden Web Vault WKWebView to reclaim its RAM.
-pub fn sleep_bitwarden_drawer_internal(app: &AppHandle) {
-    let state = app.state::<BrowserState>();
-    {
-        let mut g = state.inner.lock().unwrap();
-        g.bitwarden_drawer_open = false;
-        g.bitwarden_vault_awake = false;
-    }
-    if let Some(bw_wv) = app.get_webview(BITWARDEN_WEBVIEW_LABEL) {
-        let _ = bw_wv.close();
-    }
-    sync_layout(app);
-    state.emit_state(app);
-}
-
-pub fn toggle_bitwarden_drawer_wide_internal(app: &AppHandle) {
-    let state = app.state::<BrowserState>();
-    {
-        let mut g = state.inner.lock().unwrap();
-        g.bitwarden_drawer_wide = !g.bitwarden_drawer_wide;
-    }
-    sync_layout(app);
-    state.emit_state(app);
-}
-
-pub fn open_google_account_internal(app: &AppHandle) -> Result<(), String> {
-    let state = app.state::<BrowserState>();
-    let (existing_id, signed_in) = {
-        let g = state.inner.lock().unwrap();
-        let existing = g
-            .tabs
-            .iter()
-            .find(|t| {
-                t.url.contains("accounts.google.com") || t.url.contains("myaccount.google.com")
-            })
-            .map(|t| t.id.clone());
-        (existing, g.google_signed_in)
-    };
-
-    if let Some(tab_id) = existing_id {
-        switch_tab_internal(app, &tab_id)
-    } else {
-        let target = if signed_in {
-            "https://myaccount.google.com/"
-        } else {
-            "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmyaccount.google.com%2F"
-        };
-        let _ = create_tab_internal(app, Some(target.to_string()), true)?;
-        Ok(())
-    }
-}
-
-pub fn eval_on_active_tab(app: &AppHandle, js: &str) -> Result<(), String> {
-    let state = app.state::<BrowserState>();
-    let active_id = {
-        let g = state.inner.lock().unwrap();
-        g.active_tab_id.clone()
-    };
-    let Some(tab_id) = active_id else {
-        return Err("No active tab to autofill.".to_string());
-    };
-    let Some(wv) = app.get_webview(&tab_id) else {
-        return Err("Open a website tab before autofilling.".to_string());
-    };
-    wv.eval(js).map_err(|e| format!("Autofill failed: {e}"))
-}
-
-pub fn add_quick_link_internal(app: &AppHandle, title: String, url: String) {
-    let state = app.state::<BrowserState>();
-    {
-        let mut g = state.inner.lock().unwrap();
-        let clean_url = normalize_input_to_url(&url, &g.settings.search_engine);
-        if clean_url == NEWTAB_URL {
-            return;
-        }
-        let clean_title = if title.trim().is_empty() {
-            title_from_url(&clean_url)
-        } else {
-            title.trim().to_string()
-        };
-        g.settings.quick_links.push(QuickLink {
-            title: clean_title,
-            url: clean_url,
-            accent: "#38bdf8".to_string(),
-        });
-    }
-    state.persist(app);
-    state.emit_state(app);
-}
-
-pub fn remove_quick_link_internal(app: &AppHandle, url: &str) {
-    let state = app.state::<BrowserState>();
-    {
-        let mut g = state.inner.lock().unwrap();
-        g.settings.quick_links.retain(|q| q.url != url);
-    }
-    state.persist(app);
-    state.emit_state(app);
-}
-
-// ─── Hover Peek / Little Arc Popover ───
-
-pub fn open_peek_internal(app: &AppHandle, raw_url: String) -> Result<(), String> {
-    let state = app.state::<BrowserState>();
-    let (final_url, adblock_on, yt_adblock_on, auto_reject) = {
-        let mut g = state.inner.lock().unwrap();
-        let url = if g.settings.strip_tracking_params {
-            let (cleaned, removed) = strip_tracking_params(&raw_url);
-            g.stripped_trackers_count += removed as u64;
-            cleaned
-        } else {
-            raw_url
-        };
-        if g.focus_active && is_domain_focus_blocked(&url, &g.settings.focus_blocked_domains) {
-            g.focus_blocked_notice = Some(title_from_url(&url));
-            drop(g);
-            state.emit_state(app);
-            return Ok(());
-        }
-        g.peek_url = Some(url.clone());
-        g.peek_title = Some(title_from_url(&url));
-        g.overlay_open = false;
-        g.overlay_panel = "none".to_string();
-        (
-            url,
-            g.settings.adblock_enabled,
-            g.settings.youtube_adblock_enabled,
-            g.settings.auto_reject_cookies,
-        )
-    };
-
-    let parsed = Url::parse(&final_url).map_err(|e| format!("Invalid Peek URL: {e}"))?;
-
-    if let Some(existing) = app.get_webview(PEEK_WEBVIEW_LABEL) {
-        let _ = existing.navigate(parsed);
-    } else {
-        let window = app
-            .get_window(MAIN_WINDOW_LABEL)
-            .ok_or_else(|| "Main window missing".to_string())?;
-        let (w, h) = window_logical_size(app).unwrap_or((1280.0, 820.0));
-        let (px, py, pw, ph) = compute_peek_geometry(w, h, CHROME_HEIGHT);
-
-        let app_title = app.clone();
-        let app_nav = app.clone();
-        let mut builder = WebviewBuilder::new(PEEK_WEBVIEW_LABEL, WebviewUrl::External(parsed))
-            .user_agent(SAFARI_USER_AGENT)
-            .initialization_script(CLEAN_WEBVIEW_ENV_JS);
-        if auto_reject {
-            builder = builder.initialization_script(COOKIE_AUTO_REJECT_JS);
-        }
-        builder = builder
-            .on_navigation(move |nav_url| {
-                let s = nav_url.scheme();
-                if s == "http" || s == "https" {
-                    let st = app_nav.state::<BrowserState>();
-                    {
-                        let mut g = st.inner.lock().unwrap();
-                        g.peek_url = Some(nav_url.to_string());
-                    }
-                    st.emit_state(&app_nav);
-                    return true;
-                }
-                s == "about" || s == "blob" || s == "data"
-            })
-            .on_document_title_changed(move |_wv, title| {
-                let clean = title.trim();
-                if !clean.is_empty() {
-                    let st = app_title.state::<BrowserState>();
-                    {
-                        let mut g = st.inner.lock().unwrap();
-                        g.peek_title = Some(clean.to_string());
-                    }
-                    st.emit_state(&app_title);
-                }
-            });
-
-        let peek_wv = window
-            .add_child(
-                builder,
-                LogicalPosition::new(px, py),
-                LogicalSize::new(pw, ph),
-            )
-            .map_err(|e| format!("Failed to open Peek preview: {e}"))?;
-        harden_external_tab_webview(&peek_wv);
-        apply_content_blockers(&peek_wv, adblock_on, yt_adblock_on);
-    }
-
-    sync_layout(app);
-    state.emit_state(app);
-    Ok(())
-}
-
-pub fn close_peek_internal(app: &AppHandle) {
-    let state = app.state::<BrowserState>();
-    {
-        let mut g = state.inner.lock().unwrap();
-        g.peek_url = None;
-        g.peek_title = None;
-    }
-    // Destroy Peek WKWebView immediately so it consumes 0 MB RAM when dismissed
-    if let Some(wv) = app.get_webview(PEEK_WEBVIEW_LABEL) {
-        let _ = wv.close();
-    }
-    sync_layout(app);
-    state.emit_state(app);
-}
-
-pub fn promote_peek_internal(app: &AppHandle, as_split: bool) -> Result<(), String> {
-    let state = app.state::<BrowserState>();
-    let url = {
-        let g = state.inner.lock().unwrap();
-        g.peek_url.clone()
-    };
-    close_peek_internal(app);
-    if let Some(target) = url {
-        if as_split {
-            let new_id = create_tab_internal(app, Some(target), false)?;
-            set_split_tab_internal(app, Some(new_id))?;
-        } else {
-            let _ = create_tab_internal(app, Some(target), true)?;
-        }
-    }
-    Ok(())
-}
-
-// ─── Per-Site Dark Mode & Reader Mode ───
-
-pub fn toggle_dark_mode_site_internal(app: &AppHandle) {
-    let state = app.state::<BrowserState>();
-    let target: Option<(String, bool)> = {
-        let mut g = state.inner.lock().unwrap();
-        let Some(aid) = g.active_tab_id.clone() else {
-            return;
-        };
-        let Some(url) = g.tabs.iter().find(|t| t.id == aid).map(|t| t.url.clone()) else {
-            return;
-        };
-        if url == NEWTAB_URL {
-            return;
-        }
-        let Some(host) = host_key(&url) else {
-            return;
-        };
-        let clean_host = host.strip_prefix("www.").unwrap_or(&host).to_string();
-        let already = g
-            .settings
-            .dark_mode_domains
-            .iter()
-            .any(|d| d.eq_ignore_ascii_case(&clean_host));
-        if already {
-            g.settings
-                .dark_mode_domains
-                .retain(|d| !d.eq_ignore_ascii_case(&clean_host));
-            Some((aid, false))
-        } else {
-            g.settings.dark_mode_domains.push(clean_host);
-            Some((aid, true))
-        }
-    };
-
-    if let Some((tab_id, enabled)) = target {
-        if let Some(wv) = app.get_webview(&tab_id) {
-            let _ = wv.eval(&dark_mode_toggle_js(enabled));
-        }
-        state.persist(app);
-        state.emit_state(app);
-    }
-}
-
-pub fn toggle_reader_mode_internal(app: &AppHandle) {
-    let state = app.state::<BrowserState>();
-    let active_id = {
-        let mut g = state.inner.lock().unwrap();
-        let Some(aid) = g.active_tab_id.clone() else {
-            return;
-        };
-        if let Some(tab) = g.tabs.iter_mut().find(|t| t.id == aid) {
-            if tab.url == NEWTAB_URL || tab.status != TabStatus::Awake {
-                return;
-            }
-            tab.reader_mode = !tab.reader_mode;
-        }
-        aid
-    };
-    if let Some(wv) = app.get_webview(&active_id) {
-        let _ = wv.eval(READER_MODE_TOGGLE_JS);
-    }
-    state.emit_state(app);
-}
-
-// ─── Native Downloads Manager Actions ───
-
-pub fn open_download_internal(path: &str) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(path).spawn();
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = path;
-}
-
-pub fn reveal_download_internal(path: &str) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open")
-            .args(["-R", path])
-            .spawn();
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = path;
-}
-
-pub fn dismiss_download_internal(app: &AppHandle, id: u64) {
-    let state = app.state::<BrowserState>();
-    {
-        let mut g = state.inner.lock().unwrap();
-        g.downloads.retain(|d| d.id != id);
-    }
-    state.emit_state(app);
-}
-
-// ─── Focus / Pomodoro Timer + Site Blocker ───
-
-pub fn start_focus_session_internal(app: &AppHandle, duration_mins: u64) {
-    let mins = duration_mins.clamp(1, 180);
-    let ends_at = now_ms().saturating_add(mins.saturating_mul(60_000));
-    let state = app.state::<BrowserState>();
-    let (blocked_domains, sleep_distracting) = {
-        let mut g = state.inner.lock().unwrap();
-        g.focus_active = true;
-        g.focus_duration_mins = mins;
-        g.focus_ends_at_ms = ends_at;
-        g.focus_blocked_notice = None;
-        let domains = g.settings.focus_blocked_domains.clone();
-        // Automatically sleep any open distracting tabs so you aren't tempted!
-        let mut victims = Vec::new();
-        for tab in &mut g.tabs {
-            if tab.status == TabStatus::Awake
-                && tab.url != NEWTAB_URL
-                && is_domain_focus_blocked(&tab.url, &domains)
-            {
-                tab.status = TabStatus::Sleeping;
-                tab.loading = false;
-                tab.playing_audio = false;
-                victims.push(tab.id.clone());
-            }
-        }
-        g.total_slept_count += victims.len() as u64;
-        (domains, victims)
-    };
-
-    for id in &sleep_distracting {
-        destroy_tab_webview(app, id);
-    }
-    set_focus_content_blocker(app, blocked_domains, true);
-    sync_layout(app);
-    state.emit_state(app);
-}
-
-pub fn stop_focus_session_internal(app: &AppHandle) {
-    let state = app.state::<BrowserState>();
-    {
-        let mut g = state.inner.lock().unwrap();
-        g.focus_active = false;
-        g.focus_ends_at_ms = 0;
-        g.focus_blocked_notice = None;
-    }
-    set_focus_content_blocker(app, Vec::new(), false);
-    state.emit_state(app);
-}
-
-pub fn dismiss_focus_notice_internal(app: &AppHandle) {
-    let state = app.state::<BrowserState>();
-    {
-        let mut g = state.inner.lock().unwrap();
-        g.focus_blocked_notice = None;
-    }
-    state.emit_state(app);
-}
-
-// ─── Floating Mini Audio Controller & Video Speed Controller ───
-
-pub fn media_control_tab_internal(app: &AppHandle, tab_id: &str, action: &str) {
-    if let Some(wv) = app.get_webview(tab_id) {
-        let _ = wv.eval(&build_media_control_js(action));
-    }
-}
-
-pub fn adjust_playback_rate_internal(app: &AppHandle, delta: i32, explicit: Option<f64>) {
-    let state = app.state::<BrowserState>();
-    let target: Option<(String, f64)> = {
-        let mut g = state.inner.lock().unwrap();
-        let Some(aid) = g.active_tab_id.clone() else {
-            return;
-        };
-        let Some(tab) = g.tabs.iter_mut().find(|t| t.id == aid) else {
-            return;
-        };
-        if tab.url == NEWTAB_URL || tab.status != TabStatus::Awake {
-            return;
-        }
-        let next_rate = if let Some(r) = explicit {
-            r.clamp(0.5, 3.0)
-        } else if delta == 0 {
-            1.0
-        } else if delta > 0 {
-            SPEED_LEVELS
-                .iter()
-                .copied()
-                .find(|&s| s > tab.playback_rate + 0.01)
-                .unwrap_or(*SPEED_LEVELS.last().unwrap())
-        } else {
-            SPEED_LEVELS
-                .iter()
-                .rev()
-                .copied()
-                .find(|&s| s < tab.playback_rate - 0.01)
-                .unwrap_or(SPEED_LEVELS[0])
-        };
-        tab.playback_rate = next_rate;
-        Some((aid, next_rate))
-    };
-
-    if let Some((tab_id, rate)) = target {
-        if let Some(wv) = app.get_webview(&tab_id) {
-            let _ = wv.eval(&build_playback_rate_js(rate));
-        }
-        state.emit_state(app);
-    }
-}
 
 pub fn emit_toast(app: &AppHandle, message: &str) {
     if let Some(chrome) = app.get_webview(CHROME_WEBVIEW_LABEL) {
@@ -3370,7 +2182,7 @@ pub fn snapshot_tab_page_state(app: &AppHandle, tab_id: &str) {
             let scroll_y = v.get("scrollY").and_then(|x| x.as_f64()).unwrap_or(0.0);
             let dirty = v.get("dirty").and_then(|x| x.as_bool()).unwrap_or(false);
             let state = app_cb.state::<BrowserState>();
-            let mut g = state.inner.lock().unwrap();
+            let mut g = crate::sync_util::lock_or_recover(&state.inner);
             if let Some(tab) = g.tabs.iter_mut().find(|t| t.id == tid_cb) {
                 tab.scroll_y = scroll_y;
                 tab.has_dirty_form = dirty;
@@ -3379,23 +2191,11 @@ pub fn snapshot_tab_page_state(app: &AppHandle, tab_id: &str) {
     });
 }
 
-pub fn open_devtools_active_internal(app: &AppHandle) {
-    let state = app.state::<BrowserState>();
-    let active_id = {
-        let g = state.inner.lock().unwrap();
-        g.active_tab_id.clone()
-    };
-    if let Some(tid) = active_id {
-        if let Some(wv) = app.get_webview(&tid) {
-            open_webview_devtools(&wv);
-        }
-    }
-}
 
 pub fn toggle_keep_awake_tab_internal(app: &AppHandle, tab_id: &str) {
     let state = app.state::<BrowserState>();
     let next = {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         if let Some(tab) = g.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.keep_awake = !tab.keep_awake;
             Some(tab.keep_awake)
@@ -3418,10 +2218,11 @@ pub fn toggle_keep_awake_tab_internal(app: &AppHandle, tab_id: &str) {
 }
 
 /// Opens a background tab via ⌘+Click; sleeps immediately (0 MB) when `background_tabs_open_sleeping` is enabled.
+
 pub fn create_background_tab_internal(app: &AppHandle, raw_url: String) -> Result<String, String> {
     let state = app.state::<BrowserState>();
     let open_sleeping = {
-        let g = state.inner.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&state.inner);
         g.settings.background_tabs_open_sleeping
     };
     if !open_sleeping {
@@ -3432,7 +2233,7 @@ pub fn create_background_tab_internal(app: &AppHandle, raw_url: String) -> Resul
 
     let now = now_ms();
     let tab_id = {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         let id = format!("tab-{}", g.next_tab_num);
         g.next_tab_num += 1;
         let url = normalize_input_to_url(&raw_url, &g.settings.search_engine);
@@ -3474,7 +2275,7 @@ pub fn reorder_tab_internal(app: &AppHandle, tab_id: &str, target_tab_id: &str) 
     }
     let state = app.state::<BrowserState>();
     let changed = {
-        let mut g = state.inner.lock().unwrap();
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
         let Some(from_idx) = g.tabs.iter().position(|t| t.id == tab_id) else {
             return;
         };
@@ -3498,7 +2299,7 @@ pub fn reorder_tab_internal(app: &AppHandle, tab_id: &str, target_tab_id: &str) 
 pub fn duplicate_tab_internal(app: &AppHandle, tab_id: &str) -> Result<String, String> {
     let state = app.state::<BrowserState>();
     let (url, is_priv) = {
-        let g = state.inner.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&state.inner);
         let Some(tab) = g.tabs.iter().find(|t| t.id == tab_id) else {
             return Err(format!("Tab not found: {tab_id}"));
         };
@@ -3510,7 +2311,7 @@ pub fn duplicate_tab_internal(app: &AppHandle, tab_id: &str) -> Result<String, S
 pub fn close_other_tabs_internal(app: &AppHandle, keep_tab_id: &str) {
     let state = app.state::<BrowserState>();
     let to_close: Vec<String> = {
-        let g = state.inner.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&state.inner);
         let Some(keep_ws) = g.tabs.iter().find(|t| t.id == keep_tab_id).map(|t| t.workspace_id.clone()) else {
             return;
         };
@@ -3528,7 +2329,7 @@ pub fn close_other_tabs_internal(app: &AppHandle, keep_tab_id: &str) {
 pub fn close_tabs_to_right_internal(app: &AppHandle, tab_id: &str) {
     let state = app.state::<BrowserState>();
     let to_close: Vec<String> = {
-        let g = state.inner.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&state.inner);
         let Some(anchor) = g.tabs.iter().find(|t| t.id == tab_id) else {
             return;
         };
@@ -3551,7 +2352,7 @@ pub fn close_tabs_to_right_internal(app: &AppHandle, tab_id: &str) {
 pub fn switch_mru_tab_internal(app: &AppHandle) {
     let state = app.state::<BrowserState>();
     let target: Option<String> = {
-        let g = state.inner.lock().unwrap();
+        let g = crate::sync_util::lock_or_recover(&state.inner);
         let active_id = g.active_tab_id.as_deref();
         let ws_id = g.active_workspace_id.as_str();
         g.mru_tab_ids
@@ -3571,125 +2372,6 @@ pub fn switch_mru_tab_internal(app: &AppHandle) {
     }
 }
 
-pub fn copy_active_url_internal(app: &AppHandle) {
-    let state = app.state::<BrowserState>();
-    let url = {
-        let g = state.inner.lock().unwrap();
-        g.active_tab_id
-            .as_ref()
-            .and_then(|aid| g.tabs.iter().find(|t| &t.id == aid))
-            .map(|t| t.url.clone())
-    };
-    let Some(u) = url else { return };
-    if u == NEWTAB_URL {
-        return;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
-        if let Ok(mut child) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(u.as_bytes());
-            }
-            let _ = child.wait();
-        }
-    }
-    emit_toast(app, "Copied URL to clipboard");
-}
-
-pub fn set_chrome_menu_open_internal(app: &AppHandle, open: bool) {
-    let state = app.state::<BrowserState>();
-    let changed = {
-        let mut g = state.inner.lock().unwrap();
-        if g.chrome_menu_open != open {
-            g.chrome_menu_open = open;
-            true
-        } else {
-            false
-        }
-    };
-    if changed {
-        sync_layout(app);
-    }
-}
-
-pub fn toggle_workspace_isolated_internal(app: &AppHandle, workspace_id: &str) {
-    if workspace_id == DEFAULT_WORKSPACE_ID {
-        emit_toast(app, "Default Work space always uses the main profile");
-        return;
-    }
-    let state = app.state::<BrowserState>();
-    let next = {
-        let mut g = state.inner.lock().unwrap();
-        if let Some(ws) = g.workspaces.iter_mut().find(|w| w.id == workspace_id) {
-            ws.isolated_profile = !ws.isolated_profile;
-            Some((ws.name.clone(), ws.isolated_profile))
-        } else {
-            None
-        }
-    };
-    if let Some((name, iso)) = next {
-        state.persist(app);
-        state.emit_state(app);
-        emit_toast(
-            app,
-            &format!(
-                "{name}: {} (applies to newly woken tabs)",
-                if iso {
-                    "Isolated profile ON"
-                } else {
-                    "Shared profile"
-                }
-            ),
-        );
-    }
-}
-
-pub fn toggle_bookmark_active_internal(app: &AppHandle) {
-    let state = app.state::<BrowserState>();
-    let active = {
-        let g = state.inner.lock().unwrap();
-        g.active_tab_id
-            .as_ref()
-            .and_then(|aid| g.tabs.iter().find(|t| &t.id == aid))
-            .map(|t| (t.url.clone(), t.title.clone()))
-    };
-    let Some((url, title)) = active else { return };
-    if url == NEWTAB_URL {
-        return;
-    }
-    if let Some(bm) = app.try_state::<BookmarkState>() {
-        match bm.toggle(app, &title, &url, now_ms()) {
-            Some(true) => emit_toast(app, "Bookmarked page"),
-            Some(false) => emit_toast(app, "Removed bookmark"),
-            None => {}
-        }
-        if let Some(chrome) = app.get_webview(CHROME_WEBVIEW_LABEL) {
-            let _ = chrome.emit("bookmarks-changed", ());
-        }
-    }
-}
-
-pub fn toggle_bookmarks_bar_internal(app: &AppHandle) {
-    let state = app.state::<BrowserState>();
-    let next = {
-        let mut g = state.inner.lock().unwrap();
-        g.settings.show_bookmarks_bar = !g.settings.show_bookmarks_bar;
-        g.settings.show_bookmarks_bar
-    };
-    sync_layout(app);
-    state.persist(app);
-    state.emit_state(app);
-    emit_toast(
-        app,
-        if next {
-            "Bookmarks bar shown"
-        } else {
-            "Bookmarks bar hidden"
-        },
-    );
-}
 
 #[cfg(test)]
 mod tests {

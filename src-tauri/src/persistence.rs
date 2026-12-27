@@ -193,6 +193,8 @@ pub struct BrowserSettings {
     pub bitwarden_url: String,
     #[serde(default)]
     pub show_bookmarks_bar: bool,
+    #[serde(default = "default_true")]
+    pub keyboard_hints_enabled: bool,
     #[serde(default)]
     pub background_tabs_open_sleeping: bool,
     pub sleep_on_startup: bool,
@@ -222,6 +224,7 @@ impl Default for BrowserSettings {
             low_ram_sleep_mb: default_low_ram_sleep_mb(),
             bitwarden_url: default_bitwarden_url(),
             show_bookmarks_bar: false,
+            keyboard_hints_enabled: true,
             background_tabs_open_sleeping: false,
             sleep_on_startup: true,
             search_engine: "google".to_string(),

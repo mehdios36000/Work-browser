@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Work Browser</title>
+    <style>
+      :root {
+        --bg-toolbar: #1f1f22;
+        --bg-input: #141416;
+        --bg-hover: rgba(255, 255, 255, 0.09);
+        --border: rgba(255, 255, 255, 0.09);
+        --text: #ececef;
+        --text-dim: #b4b4bc;
+        --text-muted: #8e8e93;
+        --accent: #3b82f6;
+        --good: #30d158;
+      }
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 44px;
+        overflow: hidden;
+        background: var(--bg-toolbar);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+        font-size: 13px;
+        -webkit-font-smoothing: antialiased;
+        user-select: none;
+      }
+
+      .sec-toolbar {
+        position: relative;
+        width: 100%;
+        height: 44px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0 10px;
+        background: var(--bg-toolbar);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .nav-group,
+      .actions-group {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        flex-shrink: 0;
+      }
+
+      .icon-btn {
+        width: 28px;
+        height: 28px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: none;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--text-dim);
+        cursor: pointer;
+        transition: background 120ms ease, color 120ms ease;
+      }
+
+      .icon-btn:hover {
+        background: var(--bg-hover);
+        color: var(--text);
+      }
+
+      .icon-btn:active {
+        transform: scale(0.95);
+      }
+
+      .icon-btn.copied {
+        color: var(--good);
+      }
+
+      .icon-btn svg {
+        width: 15px;
+        height: 15px;
+        stroke: currentColor;
+        stroke-width: 1.85;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        fill: none;
+      }
+
+      .omnibox-form {
+        flex: 1;
+        min-width: 120px;
+        display: flex;
+        align-items: center;
+      }
+
+      .omnibox-input {
+        width: 100%;
+        height: 28px;
+        padding: 0 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--bg-input);
+        color: var(--text);
+        font-size: 12.5px;
+        outline: none;
+        user-select: text;
+        transition: border-color 120ms ease, box-shadow 120ms ease;
+      }
+
+      .omnibox-input::placeholder {
+        color: var(--text-muted);
+      }
+
+      .omnibox-input:focus {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.24);
+      }
+
+      .loading-bar {
+        position: absolute;
+        left: 0;
+        bottom: 0;
+        height: 2px;
+        width: 0%;
+        background: var(--accent);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 160ms ease, width 220ms ease;
+      }
+
+      .loading-bar.active {
+        opacity: 1;
+        width: 68%;
+        animation: sec-progress 1.4s ease-in-out infinite;
+      }
+
+      @keyframes sec-progress {
+        0% {
+          width: 15%;
+          margin-left: 0%;
+        }
+        50% {
+          width: 50%;
+          margin-left: 35%;
+        }
+        100% {
+          width: 15%;
+          margin-left: 85%;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="sec-toolbar">
+      <div class="nav-group">
+        <button id="sec-back" class="icon-btn" type="button" title="Back (⌘[)" aria-label="Back">
+          <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6" /></svg>
+        </button>
+        <button id="sec-forward" class="icon-btn" type="button" title="Forward (⌘])" aria-label="Forward">
+          <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6" /></svg>
+        </button>
+        <button id="sec-reload" class="icon-btn" type="button" title="Reload (⌘R)" aria-label="Reload">
+          <svg viewBox="0 0 24 24">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <polyline points="21 3 21 9 15 9" />
+          </svg>
+        </button>
+      </div>
+
+      <form id="sec-omnibox-form" class="omnibox-form" autocomplete="off">
+        <input
+          id="sec-omnibox-input"
+          class="omnibox-input"
+          type="text"
+          spellcheck="false"
+          placeholder="Search or enter website name"
+          aria-label="Address bar"
+        />
+      </form>
+
+      <div class="actions-group">
+        <button
+          id="sec-hints"
+          class="icon-btn"
+          type="button"
+          title="Toggle Keyboard Link Hints (Tap Ctrl)"
+          aria-label="Keyboard Link Hints"
+        >
+          <svg viewBox="0 0 24 24">
+            <rect x="2" y="5" width="20" height="14" rx="2" />
+            <path d="M6 10h2M11 10h2M16 10h2M7 14h10" />
+          </svg>
+        </button>
+        <button
+          id="sec-copy"
+          class="icon-btn"
+          type="button"
+          title="Copy URL (⌘⇧C)"
+          aria-label="Copy URL"
+        >
+          <svg viewBox="0 0 24 24">
+            <rect x="9" y="9" width="13" height="13" rx="2" />
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+          </svg>
+        </button>
+        <button
+          id="sec-move-main"
+          class="icon-btn"
+          type="button"
+          title="Move tab back to main window"
+          aria-label="Move to main window"
+        >
+          <svg viewBox="0 0 24 24">
+            <path d="M15 3h6v6" />
+            <path d="M10 14L21 3" />
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+          </svg>
+        </button>
+        <button
+          id="sec-new-window"
+          class="icon-btn"
+          type="button"
+          title="New Window (⌘N)"
+          aria-label="New Window"
+        >
+          <svg viewBox="0 0 24 24">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+        </button>
+      </div>
+
+      <div id="sec-loading-bar" class="loading-bar"></div>
+    </header>
+    <script type="module" src="/src/secondary.ts"></script>
+  </body>
+</html>

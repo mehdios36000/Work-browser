@@ -149,6 +149,7 @@ export interface BrowserSettings {
   low_ram_sleep_mb: number;
   bitwarden_url: string;
   show_bookmarks_bar: boolean;
+  keyboard_hints_enabled: boolean;
   background_tabs_open_sleeping: boolean;
   sleep_on_startup: boolean;
   search_engine: string;

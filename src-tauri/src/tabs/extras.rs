@@ -392,6 +392,28 @@ pub fn toggle_reader_mode_internal(app: &AppHandle) {
     state.emit_state(app);
 }
 
+pub fn toggle_link_hints_internal(app: &AppHandle) {
+    let state = app.state::<BrowserState>();
+    let active_id = {
+        let g = crate::sync_util::lock_or_recover(&state.inner);
+        let Some(aid) = g.active_tab_id.clone() else {
+            return;
+        };
+        let is_valid = g
+            .tabs
+            .iter()
+            .any(|t| t.id == aid && t.url != NEWTAB_URL && t.status == TabStatus::Awake);
+        if !is_valid {
+            return;
+        }
+        aid
+    };
+    if let Some(wv) = app.get_webview(&active_id) {
+        let _ = wv.set_focus();
+        let _ = wv.eval(TOGGLE_LINK_HINTS_JS);
+    }
+}
+
 // ─── Native Downloads Manager Actions ───
 
 pub fn open_download_internal(path: &str) {
@@ -661,11 +683,176 @@ pub fn toggle_adblock_site_internal(app: &AppHandle) {
     );
 }
 
-/// Opens a secondary native browser window (`⌘N` or Pop Tab Out) sharing the same persistent
+fn emit_secondary_nav_update(app: &AppHandle, win_label: &str, snap: &SecondaryWindowState) {
+    if let Some(chrome) = app.get_webview(&format!("{win_label}-chrome")) {
+        let _ = chrome.emit("sec-nav-update", snap);
+    }
+}
+
+pub fn sync_secondary_window_layout(app: &AppHandle, win_label: &str) {
+    let Some(window) = app.get_window(win_label) else {
+        return;
+    };
+    let Ok(size) = window.inner_size() else {
+        return;
+    };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let logical: LogicalSize<f64> = size.to_logical(scale);
+    let w = logical.width.max(320.0);
+    let h = logical.height.max(200.0);
+    let content_h = (h - SECONDARY_CHROME_HEIGHT).max(1.0);
+
+    if let Some(chrome) = app.get_webview(&format!("{win_label}-chrome")) {
+        let _ = chrome.set_position(LogicalPosition::new(0.0, 0.0));
+        let _ = chrome.set_size(LogicalSize::new(w, SECONDARY_CHROME_HEIGHT));
+    }
+    if let Some(content) = app.get_webview(&format!("{win_label}-content")) {
+        let _ = content.set_position(LogicalPosition::new(0.0, SECONDARY_CHROME_HEIGHT));
+        let _ = content.set_size(LogicalSize::new(w, content_h));
+    }
+}
+
+pub fn focused_secondary_window_label(app: &AppHandle) -> Option<String> {
+    let state = app.state::<BrowserState>();
+    let labels: Vec<String> = {
+        let g = crate::sync_util::lock_or_recover(&state.inner);
+        g.secondary_windows.keys().cloned().collect()
+    };
+    for label in labels {
+        if let Some(win) = app.get_window(&label) {
+            if win.is_focused().unwrap_or(false) {
+                return Some(label);
+            }
+        }
+    }
+    None
+}
+
+pub fn sec_get_state_internal(app: &AppHandle, win_label: &str) -> SecondaryWindowState {
+    let state = app.state::<BrowserState>();
+    let g = crate::sync_util::lock_or_recover(&state.inner);
+    g.secondary_windows
+        .get(win_label)
+        .cloned()
+        .unwrap_or(SecondaryWindowState {
+            url: String::new(),
+            title: "Work Browser".to_string(),
+            loading: false,
+        })
+}
+
+pub fn sec_navigate_internal(app: &AppHandle, win_label: &str, input: &str) -> Result<(), String> {
+    let state = app.state::<BrowserState>();
+    let engine = {
+        let g = crate::sync_util::lock_or_recover(&state.inner);
+        g.settings.search_engine.clone()
+    };
+    let target = normalize_input_to_url(input, &engine);
+    if target == NEWTAB_URL {
+        return Ok(());
+    }
+    let parsed = Url::parse(&target).map_err(|e| format!("Invalid URL: {e}"))?;
+    let snap = {
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
+        let entry = g
+            .secondary_windows
+            .entry(win_label.to_string())
+            .or_insert_with(|| SecondaryWindowState {
+                url: target.clone(),
+                title: title_from_url(&target),
+                loading: true,
+            });
+        entry.url = target.clone();
+        entry.loading = true;
+        entry.clone()
+    };
+    emit_secondary_nav_update(app, win_label, &snap);
+    if let Some(content) = app.get_webview(&format!("{win_label}-content")) {
+        let _ = content.navigate(parsed);
+        let _ = content.set_focus();
+    }
+    Ok(())
+}
+
+pub fn sec_nav_action_internal(app: &AppHandle, win_label: &str, action: &str) {
+    let Some(content) = app.get_webview(&format!("{win_label}-content")) else {
+        return;
+    };
+    match action {
+        "back" => {
+            let _ = content.eval("window.history.back();");
+        }
+        "forward" => {
+            let _ = content.eval("window.history.forward();");
+        }
+        "reload" => {
+            let _ = content.reload();
+        }
+        _ => {}
+    }
+}
+
+pub fn sec_toggle_hints_internal(app: &AppHandle, win_label: &str) {
+    if let Some(content) = app.get_webview(&format!("{win_label}-content")) {
+        let _ = content.set_focus();
+        let _ = content.eval(TOGGLE_LINK_HINTS_JS);
+    }
+}
+
+pub fn sec_copy_url_internal(app: &AppHandle, win_label: &str) {
+    let url = sec_get_state_internal(app, win_label).url;
+    if url.is_empty() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        if let Ok(mut child) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(url.as_bytes());
+            }
+            let _ = child.wait();
+        }
+    }
+}
+
+pub fn sec_open_devtools_internal(app: &AppHandle, win_label: &str) {
+    if let Some(content) = app.get_webview(&format!("{win_label}-content")) {
+        open_webview_devtools(&content);
+    }
+}
+
+pub fn sec_close_window_internal(app: &AppHandle, win_label: &str) {
+    if let Some(win) = app.get_window(win_label) {
+        let _ = win.close();
+    }
+}
+
+pub fn sec_move_to_main_internal(app: &AppHandle, win_label: &str) -> Result<(), String> {
+    let url = sec_get_state_internal(app, win_label).url;
+    let opt_url = if url.is_empty() { None } else { Some(url) };
+    create_tab_internal(app, opt_url, true)?;
+    if let Some(main_win) = app.get_window(MAIN_WINDOW_LABEL) {
+        let _ = main_win.set_focus();
+    }
+    sec_close_window_internal(app, win_label);
+    Ok(())
+}
+
+/// Opens a secondary native browser window (`⌘N` or Pop Tab Out) with its own lightweight
+/// interactive toolbar (`secondary.html`) and content WKWebView sharing the persistent
 /// WKWebsiteDataStore and native AdBlock content rules.
 pub fn open_secondary_window_internal(app: &AppHandle, raw_url: Option<String>) -> Result<String, String> {
     let state = app.state::<BrowserState>();
-    let (label, target_url, adblock_on, yt_adblock_on) = {
+    let (
+        label,
+        target_url,
+        adblock_on,
+        yt_adblock_on,
+        auto_reject_cookies,
+        keyboard_hints_on,
+    ) = {
         let mut g = crate::sync_util::lock_or_recover(&state.inner);
         let n = g.next_auth_win_num;
         g.next_auth_win_num += 1;
@@ -684,25 +871,188 @@ pub fn open_secondary_window_internal(app: &AppHandle, raw_url: Option<String>) 
             url_str,
             g.settings.adblock_enabled,
             g.settings.youtube_adblock_enabled,
+            g.settings.auto_reject_cookies,
+            g.settings.keyboard_hints_enabled,
         )
     };
 
     let parsed = Url::parse(&target_url).map_err(|e| format!("Invalid URL: {e}"))?;
     let title = title_from_url(&target_url);
-    let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(parsed))
+    let init_w = 1100.0;
+    let init_h = 760.0;
+
+    let window = tauri::window::WindowBuilder::new(app, &label)
         .title(&format!("{title} — Work Browser"))
-        .user_agent(SAFARI_USER_AGENT)
-        .initialization_script(CLEAN_WEBVIEW_ENV_JS)
-        .inner_size(1100.0, 760.0)
+        .inner_size(init_w, init_h)
         .min_inner_size(520.0, 380.0)
         .center()
         .build()
         .map_err(|e| format!("Failed to open window: {e}"))?;
 
-    harden_external_auth_window(&win);
-    if let Some(wv) = app.get_webview(&label) {
-        apply_content_blockers(&wv, adblock_on, yt_adblock_on);
+    {
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
+        g.secondary_windows.insert(
+            label.clone(),
+            SecondaryWindowState {
+                url: target_url.clone(),
+                title: title.clone(),
+                loading: true,
+            },
+        );
     }
+
+    let chrome_label = format!("{label}-chrome");
+    let chrome_builder = WebviewBuilder::new(
+        &chrome_label,
+        WebviewUrl::App(format!("secondary.html?win={label}").into()),
+    );
+    window
+        .add_child(
+            chrome_builder,
+            LogicalPosition::new(0.0, 0.0),
+            LogicalSize::new(init_w, SECONDARY_CHROME_HEIGHT),
+        )
+        .map_err(|e| format!("Failed to create secondary toolbar: {e}"))?;
+
+    let content_label = format!("{label}-content");
+    let app_nav = app.clone();
+    let label_nav = label.clone();
+    let app_load = app.clone();
+    let label_load = label.clone();
+    let app_title = app.clone();
+    let label_title = label.clone();
+
+    let mut content_builder = WebviewBuilder::new(&content_label, WebviewUrl::External(parsed))
+        .user_agent(SAFARI_USER_AGENT)
+        .initialization_script(CLEAN_WEBVIEW_ENV_JS)
+        .initialization_script(PEEK_LINK_CLICK_JS)
+        .initialization_script(LINK_HINTS_JS)
+        .initialization_script(YOUTUBE_SPONSORBLOCK_JS);
+
+    if !keyboard_hints_on {
+        content_builder = content_builder.initialization_script(link_hints_config_js(false));
+    }
+    if yt_adblock_on {
+        content_builder = content_builder.initialization_script(YOUTUBE_ADBLOCK_JS);
+    }
+    if auto_reject_cookies {
+        content_builder = content_builder.initialization_script(COOKIE_AUTO_REJECT_JS);
+    }
+
+    content_builder = content_builder
+        .on_navigation(move |nav_url| {
+            let scheme = nav_url.scheme();
+            if scheme == "wb-bg-tab" {
+                if let Some((_, target)) = nav_url.query_pairs().find(|(k, _)| k == "url") {
+                    let target_str = target.into_owned();
+                    if target_str.starts_with("http://") || target_str.starts_with("https://") {
+                        let app_bg = app_nav.clone();
+                        let _ = app_nav.run_on_main_thread(move || {
+                            let _ = create_background_tab_internal(&app_bg, target_str);
+                        });
+                    }
+                }
+                return false;
+            }
+            if scheme == "wb-peek" {
+                if let Some((_, target)) = nav_url.query_pairs().find(|(k, _)| k == "url") {
+                    let target_str = target.into_owned();
+                    if target_str.starts_with("http://") || target_str.starts_with("https://") {
+                        let app_peek = app_nav.clone();
+                        let _ = app_nav.run_on_main_thread(move || {
+                            let _ = open_peek_internal(&app_peek, target_str);
+                        });
+                    }
+                }
+                return false;
+            }
+            if scheme == "http" || scheme == "https" {
+                let st = app_nav.state::<BrowserState>();
+                let snap = {
+                    let mut g = crate::sync_util::lock_or_recover(&st.inner);
+                    if let Some(entry) = g.secondary_windows.get_mut(&label_nav) {
+                        entry.url = nav_url.to_string();
+                        entry.loading = true;
+                        Some(entry.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(s) = snap {
+                    emit_secondary_nav_update(&app_nav, &label_nav, &s);
+                }
+                return true;
+            }
+            scheme == "about" || scheme == "blob" || scheme == "data"
+        })
+        .on_page_load(move |_wv, payload| {
+            let url_str = payload.url().to_string();
+            let is_loading = matches!(payload.event(), tauri::webview::PageLoadEvent::Started);
+            let st = app_load.state::<BrowserState>();
+            let snap = {
+                let mut g = crate::sync_util::lock_or_recover(&st.inner);
+                if let Some(entry) = g.secondary_windows.get_mut(&label_load) {
+                    if url_str.starts_with("http://") || url_str.starts_with("https://") {
+                        entry.url = url_str;
+                    }
+                    entry.loading = is_loading;
+                    Some(entry.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(s) = snap {
+                emit_secondary_nav_update(&app_load, &label_load, &s);
+            }
+        })
+        .on_document_title_changed(move |_wv, doc_title| {
+            let clean = doc_title.trim();
+            if clean.is_empty() {
+                return;
+            }
+            let st = app_title.state::<BrowserState>();
+            let snap = {
+                let mut g = crate::sync_util::lock_or_recover(&st.inner);
+                if let Some(entry) = g.secondary_windows.get_mut(&label_title) {
+                    entry.title = clean.to_string();
+                    Some(entry.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(win) = app_title.get_window(&label_title) {
+                let _ = win.set_title(&format!("{clean} — Work Browser"));
+            }
+            if let Some(s) = snap {
+                emit_secondary_nav_update(&app_title, &label_title, &s);
+            }
+        });
+
+    let content_wv = window
+        .add_child(
+            content_builder,
+            LogicalPosition::new(0.0, SECONDARY_CHROME_HEIGHT),
+            LogicalSize::new(init_w, (init_h - SECONDARY_CHROME_HEIGHT).max(1.0)),
+        )
+        .map_err(|e| format!("Failed to create secondary content view: {e}"))?;
+
+    harden_external_tab_webview(&content_wv);
+    apply_content_blockers(&content_wv, adblock_on, yt_adblock_on);
+
+    let app_resize = app.clone();
+    let label_resize = label.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            sync_secondary_window_layout(&app_resize, &label_resize);
+        }
+        WindowEvent::Destroyed => {
+            let st = app_resize.state::<BrowserState>();
+            let mut g = crate::sync_util::lock_or_recover(&st.inner);
+            g.secondary_windows.remove(&label_resize);
+        }
+        _ => {}
+    });
+
     Ok(label)
 }
 

@@ -80,6 +80,7 @@ const sampleSnapshot: BrowserSnapshot = {
     low_ram_sleep_mb: 1024,
     bitwarden_url: "https://vault.bitwarden.com",
     show_bookmarks_bar: false,
+    keyboard_hints_enabled: true,
     background_tabs_open_sleeping: false,
     sleep_on_startup: true,
     search_engine: "google",

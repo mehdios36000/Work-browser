@@ -2,6 +2,12 @@
 
 All notable changes to Work Browser are documented in this file.
 
+## [0.3.0] - 2026-12-27
+
+### Added
+- **Keyboard Link Hints (Mouseless Navigation)**: Tap `Ctrl` on any page to display prefix-free home-row shortcut badges (`sadfjklewcmpgh`) over links, buttons, inputs, videos, and open Shadow DOM components. Includes YouTube-aware `<video>` targeting, duplicate video card link deduplication, capture-phase shortcut interception (so YouTube shortcuts never fire while selecting a hint), `Shift+<key>` to open links in a background tab, and `Esc`/`Ctrl` to exit. Configurable in Settings, the View menu, and the Command Palette.
+- **Secondary Window Top Toolbar**: Windows created with `⌘N` or **Move to New Window** now include a full 44px dark toolbar with Back/Forward/Reload, address/search bar, loading progress bar, Keyboard Link Hints toggle, Copy URL, Move to Main Window, and New Window buttons, plus focused-window routing for `⌘L`, `⌘W`, `⌘R`, `⌘[`, `⌘]`, `⌘⇧C`, `⌘P`, and `⌘⌥I`.
+
 ## [0.2.0] - 2026-12-27
 
 ### Performance & Memory

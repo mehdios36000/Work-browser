@@ -248,6 +248,7 @@ const setMaxAwakeVal = document.getElementById("set-max-awake-val") as HTMLSpanE
 const setIdleMins = document.getElementById("set-idle-mins") as HTMLSelectElement;
 const setLowRam = document.getElementById("set-low-ram") as HTMLSelectElement;
 const setShowBookmarks = document.getElementById("set-show-bookmarks") as HTMLInputElement;
+const setKeyboardHints = document.getElementById("set-keyboard-hints") as HTMLInputElement;
 const setBgSleeping = document.getElementById("set-bg-sleeping") as HTMLInputElement;
 const setSleepStartup = document.getElementById("set-sleep-startup") as HTMLInputElement;
 const btnChromeRefresh = document.getElementById("btn-chrome-refresh") as HTMLButtonElement;
@@ -1153,6 +1154,7 @@ function populateSettingsForm(snap: BrowserSnapshot): void {
   setIdleMins.value = String(settings.idle_sleep_minutes);
   setLowRam.value = String(settings.low_ram_sleep_mb);
   setShowBookmarks.checked = Boolean(settings.show_bookmarks_bar);
+  setKeyboardHints.checked = settings.keyboard_hints_enabled !== false;
   setBgSleeping.checked = Boolean(settings.background_tabs_open_sleeping);
   setSleepStartup.checked = settings.sleep_on_startup;
   setSearchEngine.value = settings.search_engine;
@@ -2283,6 +2285,7 @@ settingsForm.addEventListener("submit", async (e) => {
     low_ram_sleep_mb: Number(setLowRam.value) || 0,
     bitwarden_url: setBwUrl.value.trim() || "https://vault.bitwarden.com",
     show_bookmarks_bar: setShowBookmarks.checked,
+    keyboard_hints_enabled: setKeyboardHints.checked,
     background_tabs_open_sleeping: setBgSleeping.checked,
     max_awake_tabs: Number(setMaxAwake.value) || 3,
     idle_sleep_minutes: Number(setIdleMins.value) || 0,
@@ -2295,7 +2298,19 @@ settingsForm.addEventListener("submit", async (e) => {
   await invoke("set_overlay_panel", { panel: "none" });
 });
 
+let chromeCtrlTapArmed = false;
+let chromeCtrlDownAt = 0;
+
 window.addEventListener("keydown", (e) => {
+  if (e.key === "Control") {
+    if (!e.metaKey && !e.altKey && !e.shiftKey && !e.repeat) {
+      chromeCtrlTapArmed = true;
+      chromeCtrlDownAt = Date.now();
+    }
+    return;
+  }
+  chromeCtrlTapArmed = false;
+
   if (e.key === "Escape") {
     if (contextMenuOpen) {
       closeTabContextMenu();
@@ -2309,6 +2324,34 @@ window.addEventListener("keydown", (e) => {
       void invoke("set_bitwarden_drawer", { open: false });
     }
   }
+});
+
+window.addEventListener("keyup", (e) => {
+  if (e.key !== "Control" || !chromeCtrlTapArmed) return;
+  const elapsed = Date.now() - chromeCtrlDownAt;
+  chromeCtrlTapArmed = false;
+  if (elapsed >= 800 || !currentState) return;
+  if (currentState.settings.keyboard_hints_enabled === false) return;
+  if (
+    contextMenuOpen ||
+    currentState.overlay_open ||
+    currentState.find_bar_open ||
+    currentState.peek_url
+  ) {
+    return;
+  }
+  const activeTab = currentState.tabs.find((t) => t.id === currentState?.active_tab_id);
+  if (!activeTab || activeTab.status !== "awake" || activeTab.url === NEWTAB_URL) return;
+  e.preventDefault();
+  void invoke("toggle_link_hints");
+});
+
+window.addEventListener("mousedown", () => {
+  chromeCtrlTapArmed = false;
+}, true);
+
+window.addEventListener("blur", () => {
+  chromeCtrlTapArmed = false;
 });
 
 function showToast(msg: string): void {

@@ -118,7 +118,7 @@ pub fn set_split_ratio_internal(app: &AppHandle, ratio: f64) {
 
 pub fn open_peek_internal(app: &AppHandle, raw_url: String) -> Result<(), String> {
     let state = app.state::<BrowserState>();
-    let (final_url, adblock_on, yt_adblock_on, auto_reject) = {
+    let (final_url, adblock_on, yt_adblock_on, auto_reject, keyboard_hints_on) = {
         let mut g = crate::sync_util::lock_or_recover(&state.inner);
         let url = if g.settings.strip_tracking_params {
             let (cleaned, removed) = strip_tracking_params(&raw_url);
@@ -142,6 +142,7 @@ pub fn open_peek_internal(app: &AppHandle, raw_url: String) -> Result<(), String
             g.settings.adblock_enabled,
             g.settings.youtube_adblock_enabled,
             g.settings.auto_reject_cookies,
+            g.settings.keyboard_hints_enabled,
         )
     };
 
@@ -160,7 +161,11 @@ pub fn open_peek_internal(app: &AppHandle, raw_url: String) -> Result<(), String
         let app_nav = app.clone();
         let mut builder = WebviewBuilder::new(PEEK_WEBVIEW_LABEL, WebviewUrl::External(parsed))
             .user_agent(SAFARI_USER_AGENT)
-            .initialization_script(CLEAN_WEBVIEW_ENV_JS);
+            .initialization_script(CLEAN_WEBVIEW_ENV_JS)
+            .initialization_script(LINK_HINTS_JS);
+        if !keyboard_hints_on {
+            builder = builder.initialization_script(link_hints_config_js(false));
+        }
         if auto_reject {
             builder = builder.initialization_script(COOKIE_AUTO_REJECT_JS);
         }

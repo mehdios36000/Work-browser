@@ -3,6 +3,7 @@ mod bitwarden;
 mod bookmarks;
 mod chrome_import;
 mod focus;
+mod hints;
 mod history;
 mod memory;
 mod persistence;
@@ -36,13 +37,16 @@ use crate::tabs::{
     create_tab_with_options_internal, create_workspace_internal, cycle_tab_internal,
     cycle_workspace_internal, delete_workspace_internal, dismiss_download_internal,
     dismiss_focus_notice_internal, duplicate_tab_internal, emit_toast, ensure_tab_webview,
-    eval_on_active_tab, find_in_page_internal, media_control_tab_internal,
-    move_tab_to_workspace_internal, nav_action_internal, navigate_active_internal, now_ms,
-    open_devtools_active_internal, open_download_internal, open_google_account_internal,
-    open_peek_internal, open_secondary_window_internal, pop_tab_to_window_internal,
-    promote_peek_internal, remove_quick_link_internal,
+    eval_on_active_tab, find_in_page_internal, focused_secondary_window_label,
+    media_control_tab_internal, move_tab_to_workspace_internal, nav_action_internal,
+    navigate_active_internal, now_ms, open_devtools_active_internal, open_download_internal,
+    open_google_account_internal, open_peek_internal, open_secondary_window_internal,
+    pop_tab_to_window_internal, promote_peek_internal, remove_quick_link_internal,
     rename_workspace_internal, reopen_closed_tab_internal, reorder_tab_internal,
-    reveal_download_internal, set_bitwarden_drawer_internal, set_chrome_menu_open_internal,
+    reveal_download_internal, sec_close_window_internal, sec_copy_url_internal,
+    sec_get_state_internal, sec_move_to_main_internal, sec_nav_action_internal,
+    sec_navigate_internal, sec_open_devtools_internal, sec_toggle_hints_internal,
+    set_bitwarden_drawer_internal, set_chrome_menu_open_internal,
     set_find_bar_open_internal, set_omnibox_suggestions_open_internal, set_overlay_panel_internal,
     set_split_ratio_internal, set_split_tab_internal, sleep_all_inactive_internal,
     sleep_bitwarden_drawer_internal, sleep_tab_internal, start_focus_session_internal,
@@ -51,10 +55,11 @@ use crate::tabs::{
     toggle_adblock_site_internal, toggle_bitwarden_drawer_wide_internal,
     toggle_bookmark_active_internal,
     toggle_bookmarks_bar_internal, toggle_dark_mode_site_internal, toggle_keep_awake_tab_internal,
+    toggle_link_hints_internal,
     toggle_mute_tab_internal, toggle_pin_internal, toggle_pip_internal, toggle_reader_mode_internal,
     toggle_split_view_internal, toggle_workspace_isolated_internal, update_settings_internal,
-    BrowserSnapshot, BrowserState, CHROME_HEIGHT, CHROME_WEBVIEW_LABEL, MAIN_WINDOW_LABEL,
-    NEWTAB_URL,
+    BrowserSnapshot, BrowserState, SecondaryWindowState, CHROME_HEIGHT, CHROME_WEBVIEW_LABEL,
+    MAIN_WINDOW_LABEL, NEWTAB_URL,
 };
 use crate::userscripts::{userscripts_dir, UserSnippet, UserscriptState};
 use std::time::Duration;
@@ -334,6 +339,31 @@ fn open_new_window(app: AppHandle, url: Option<String>) -> Result<String, String
 }
 
 #[tauri::command]
+fn sec_get_state(app: AppHandle, win_label: String) -> SecondaryWindowState {
+    sec_get_state_internal(&app, &win_label)
+}
+
+#[tauri::command]
+fn sec_navigate(app: AppHandle, win_label: String, input: String) -> Result<(), String> {
+    sec_navigate_internal(&app, &win_label, &input)
+}
+
+#[tauri::command]
+fn sec_nav_action(app: AppHandle, win_label: String, action: String) {
+    sec_nav_action_internal(&app, &win_label, &action);
+}
+
+#[tauri::command]
+fn sec_toggle_hints(app: AppHandle, win_label: String) {
+    sec_toggle_hints_internal(&app, &win_label);
+}
+
+#[tauri::command]
+fn sec_move_to_main(app: AppHandle, win_label: String) -> Result<(), String> {
+    sec_move_to_main_internal(&app, &win_label)
+}
+
+#[tauri::command]
 fn pop_tab_to_window(app: AppHandle, tab_id: String) -> Result<(), String> {
     pop_tab_to_window_internal(&app, &tab_id)
 }
@@ -475,6 +505,11 @@ fn toggle_dark_mode_site(app: AppHandle) {
 #[tauri::command]
 fn toggle_reader_mode(app: AppHandle) {
     toggle_reader_mode_internal(&app);
+}
+
+#[tauri::command]
+fn toggle_link_hints(app: AppHandle) {
+    toggle_link_hints_internal(&app);
 }
 
 #[tauri::command]
@@ -894,6 +929,8 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry
     let toggle_dark = MenuItemBuilder::with_id("toggle-dark-mode", "Toggle Per-Site Dark Mode")
         .accelerator("CmdOrCtrl+Shift+D")
         .build(app)?;
+    let toggle_hints_item = MenuItemBuilder::with_id("toggle-link-hints", "Toggle Keyboard Link Hints (Ctrl)")
+        .build(app)?;
     let speed_up = MenuItemBuilder::with_id("speed-up", "Video Speed Up (+0.25×)")
         .accelerator("CmdOrCtrl+Alt+]")
         .build(app)?;
@@ -915,6 +952,7 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry
         .separator()
         .item(&toggle_reader)
         .item(&toggle_dark)
+        .item(&toggle_hints_item)
         .item(&toggle_split)
         .item(&open_devtools_item)
         .separator()
@@ -986,6 +1024,53 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry
 }
 
 fn handle_menu_event(app: &AppHandle, id: &str) {
+    if let Some(sec_win) = focused_secondary_window_label(app) {
+        match id {
+            "focus-url" => {
+                if let Some(chrome) = app.get_webview(&format!("{sec_win}-chrome")) {
+                    let _ = chrome.set_focus();
+                    let _ = chrome.emit("sec-focus-omnibox", ());
+                }
+                return;
+            }
+            "close-tab" => {
+                sec_close_window_internal(app, &sec_win);
+                return;
+            }
+            "reload" => {
+                sec_nav_action_internal(app, &sec_win, "reload");
+                return;
+            }
+            "nav-back" => {
+                sec_nav_action_internal(app, &sec_win, "back");
+                return;
+            }
+            "nav-forward" => {
+                sec_nav_action_internal(app, &sec_win, "forward");
+                return;
+            }
+            "copy-url" => {
+                sec_copy_url_internal(app, &sec_win);
+                return;
+            }
+            "print-page" => {
+                if let Some(content) = app.get_webview(&format!("{sec_win}-content")) {
+                    let _ = content.eval("window.print()");
+                }
+                return;
+            }
+            "open-devtools" => {
+                sec_open_devtools_internal(app, &sec_win);
+                return;
+            }
+            "toggle-link-hints" => {
+                sec_toggle_hints_internal(app, &sec_win);
+                return;
+            }
+            _ => {}
+        }
+    }
+
     match id {
         "new-tab" => {
             let _ = create_tab_internal(app, None, true);
@@ -1060,6 +1145,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
         }
         "toggle-reader" => toggle_reader_mode_internal(app),
         "toggle-dark-mode" => toggle_dark_mode_site_internal(app),
+        "toggle-link-hints" => toggle_link_hints_internal(app),
         "speed-up" => adjust_playback_rate_internal(app, 1, None),
         "speed-down" => adjust_playback_rate_internal(app, -1, None),
         "speed-reset" => adjust_playback_rate_internal(app, 0, None),
@@ -1148,6 +1234,11 @@ pub fn run() {
             toggle_adblock_site,
             update_adblock_lists,
             open_new_window,
+            sec_get_state,
+            sec_navigate,
+            sec_nav_action,
+            sec_toggle_hints,
+            sec_move_to_main,
             pop_tab_to_window,
             check_for_updates,
             add_quick_link,
@@ -1174,6 +1265,7 @@ pub fn run() {
             promote_peek,
             toggle_dark_mode_site,
             toggle_reader_mode,
+            toggle_link_hints,
             open_download,
             reveal_download,
             dismiss_download,

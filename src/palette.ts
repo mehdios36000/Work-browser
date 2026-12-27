@@ -231,6 +231,18 @@ export function buildPaletteItems(
         await invoke("toggle_dark_mode_site");
       },
     },
+    {
+      id: "act:link-hints",
+      title: "Toggle Keyboard Link Hints",
+      subtitle: "Show clickable shortcut badges across the page (Shift+key opens in background tab)",
+      keywords: "keyboard hints vimium mouseless click ctrl links",
+      shortcut: "Tap Ctrl",
+      boost: 12,
+      run: async () => {
+        await closePalette();
+        await invoke("toggle_link_hints");
+      },
+    },
     ...(snap.focus.active
       ? [
           {

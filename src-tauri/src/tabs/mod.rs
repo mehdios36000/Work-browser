@@ -20,6 +20,7 @@ use crate::adblock::{
 };
 use crate::bookmarks::BookmarkState;
 use crate::focus::{is_domain_focus_blocked, FocusSnapshot};
+use crate::hints::{link_hints_config_js, LINK_HINTS_JS, TOGGLE_LINK_HINTS_JS};
 use crate::history::HistoryState;
 use crate::memory::{read_app_rss_mb, read_macos_available_mb, MemoryStats};
 use crate::persistence::{
@@ -48,6 +49,7 @@ pub const CHROME_WEBVIEW_LABEL: &str = "chrome";
 pub const BITWARDEN_WEBVIEW_LABEL: &str = "bitwarden-vault";
 pub const PEEK_WEBVIEW_LABEL: &str = "peek-preview";
 pub const CHROME_HEIGHT: f64 = 78.0;
+pub const SECONDARY_CHROME_HEIGHT: f64 = 44.0;
 pub const BOOKMARKS_BAR_HEIGHT: f64 = 28.0;
 pub const SUBBAR_HEIGHT: f64 = 36.0;
 pub const SPLIT_DIVIDER_W: f64 = 6.0;
@@ -92,6 +94,13 @@ pub struct PendingExternalProtocol {
 pub struct StatsTickPayload {
     pub stats: MemoryStats,
     pub focus: FocusSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SecondaryWindowState {
+    pub url: String,
+    pub title: String,
+    pub loading: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -168,6 +177,7 @@ pub struct BrowserInner {
     pub last_blocked_popup: Option<BlockedPopup>,
     pub pending_external_protocol: Option<PendingExternalProtocol>,
     pub tab_interaction_states: HashMap<String, Vec<u8>>,
+    pub secondary_windows: HashMap<String, SecondaryWindowState>,
     pub cached_app_rss_mb: f64,
     pub cached_system_free_mb: Option<f64>,
 }
@@ -317,6 +327,7 @@ impl BrowserState {
                 last_blocked_popup: None,
                 pending_external_protocol: None,
                 tab_interaction_states: HashMap::new(),
+                secondary_windows: HashMap::new(),
                 cached_app_rss_mb: 0.0,
                 cached_system_free_mb: None,
             }
@@ -382,6 +393,7 @@ impl BrowserState {
                 last_blocked_popup: None,
                 pending_external_protocol: None,
                 tab_interaction_states: HashMap::new(),
+                secondary_windows: HashMap::new(),
                 cached_app_rss_mb: 0.0,
                 cached_system_free_mb: None,
             }
@@ -649,6 +661,7 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
         yt_hide_comments,
         yt_hide_sidebar,
         auto_reject_cookies,
+        keyboard_hints_enabled,
         initial_dark_mode,
         initial_muted,
         initial_zoom,
@@ -688,6 +701,7 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
             g.settings.yt_hide_comments,
             g.settings.yt_hide_sidebar,
             g.settings.auto_reject_cookies,
+            g.settings.keyboard_hints_enabled,
             dark_on,
             muted,
             zoom,
@@ -714,7 +728,12 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
         .user_agent(SAFARI_USER_AGENT)
         .initialization_script(CLEAN_WEBVIEW_ENV_JS)
         .initialization_script(PEEK_LINK_CLICK_JS)
+        .initialization_script(LINK_HINTS_JS)
         .initialization_script(YOUTUBE_SPONSORBLOCK_JS);
+
+    if !keyboard_hints_enabled {
+        builder = builder.initialization_script(link_hints_config_js(false));
+    }
 
     if is_private {
         // Ephemeral WKWebsiteDataStore.nonPersistent() container (zero cookies/cache persisted)
@@ -2048,6 +2067,7 @@ pub fn update_settings_internal(app: &AppHandle, new_settings: BrowserSettings) 
         yt_home,
         yt_comments,
         yt_sidebar,
+        keyboard_hints_on,
         focus_active,
         focus_domains,
         awake_tabs,
@@ -2077,6 +2097,7 @@ pub fn update_settings_internal(app: &AppHandle, new_settings: BrowserSettings) 
             low_ram_sleep_mb: new_settings.low_ram_sleep_mb.min(4096),
             bitwarden_url: bw_url,
             show_bookmarks_bar: new_settings.show_bookmarks_bar,
+            keyboard_hints_enabled: new_settings.keyboard_hints_enabled,
             background_tabs_open_sleeping: new_settings.background_tabs_open_sleeping,
             sleep_on_startup: new_settings.sleep_on_startup,
             search_engine: new_settings.search_engine,
@@ -2097,6 +2118,7 @@ pub fn update_settings_internal(app: &AppHandle, new_settings: BrowserSettings) 
             g.settings.yt_hide_home_feed,
             g.settings.yt_hide_comments,
             g.settings.yt_hide_sidebar,
+            g.settings.keyboard_hints_enabled,
             g.focus_active,
             g.settings.focus_blocked_domains.clone(),
             awake,
@@ -2109,9 +2131,11 @@ pub fn update_settings_internal(app: &AppHandle, new_settings: BrowserSettings) 
 
     // Apply Clean YouTube (Shorts / Home Feed / Comments / Sidebar) & SponsorBlock toggles live
     let clean_js = youtube_clean_toggle_js(hide_shorts_on, yt_home, yt_comments, yt_sidebar);
+    let hints_cfg_js = link_hints_config_js(keyboard_hints_on);
     for (tid, url) in awake_tabs {
-        if url.contains("youtube.com") || url.contains("youtu.be") {
-            if let Some(wv) = app.get_webview(&tid) {
+        if let Some(wv) = app.get_webview(&tid) {
+            let _ = wv.eval(&hints_cfg_js);
+            if url.contains("youtube.com") || url.contains("youtu.be") {
                 let _ = wv.eval(&clean_js);
                 if !sponsorblock_on {
                     let _ = wv.eval(
@@ -2119,9 +2143,19 @@ pub fn update_settings_internal(app: &AppHandle, new_settings: BrowserSettings) 
                     );
                 }
             }
-            if sponsorblock_on {
-                sync_tab_sponsorblock(app, &tid, &url);
-            }
+        }
+        if sponsorblock_on && (url.contains("youtube.com") || url.contains("youtu.be")) {
+            sync_tab_sponsorblock(app, &tid, &url);
+        }
+    }
+
+    let sec_labels: Vec<String> = {
+        let g = crate::sync_util::lock_or_recover(&state.inner);
+        g.secondary_windows.keys().cloned().collect()
+    };
+    for sec_label in sec_labels {
+        if let Some(wv) = app.get_webview(&format!("{sec_label}-content")) {
+            let _ = wv.eval(&hints_cfg_js);
         }
     }
 

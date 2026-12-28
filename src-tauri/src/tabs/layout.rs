@@ -51,11 +51,12 @@ pub fn sync_layout(app: &AppHandle) {
         omnibox_suggestions_open,
         chrome_menu_open,
         show_bookmarks_bar,
+        video_memory_saver,
         active_web_tab_id,
         split_tab_id,
         split_web_tab_id,
         split_ratio,
-        all_tab_ids,
+        all_tabs,
     ) = {
         let g = crate::sync_util::lock_or_recover(&state.inner);
         let active_web = g.active_tab_id.as_ref().and_then(|aid| {
@@ -85,7 +86,11 @@ pub fn sync_layout(app: &AppHandle) {
                 }
             })
         });
-        let ids: Vec<String> = g.tabs.iter().map(|t| t.id.clone()).collect();
+        let tabs_info: Vec<(String, bool)> = g
+            .tabs
+            .iter()
+            .map(|t| (t.id.clone(), !(t.playing_audio && !t.muted)))
+            .collect();
         (
             g.overlay_open,
             g.peek_url.is_some(),
@@ -95,11 +100,12 @@ pub fn sync_layout(app: &AppHandle) {
             g.omnibox_suggestions_open,
             g.chrome_menu_open,
             g.settings.show_bookmarks_bar,
+            g.settings.video_memory_saver,
             active_web,
             valid_split,
             split_web,
             g.split_ratio.clamp(0.25, 0.75),
-            ids,
+            tabs_info,
         )
     };
 
@@ -147,18 +153,23 @@ pub fn sync_layout(app: &AppHandle) {
     let right_x = left_w + SPLIT_DIVIDER_W;
     let right_w = (content_w - right_x).max(160.0);
 
-    for tab_id in all_tab_ids {
+    for (tab_id, can_suspend_media) in all_tabs {
         if let Some(wv) = app.get_webview(&tab_id) {
             if !overlay_open && !show_peek && active_web_tab_id.as_deref() == Some(tab_id.as_str()) {
                 let _ = wv.set_position(LogicalPosition::new(0.0, top_h));
                 let _ = wv.set_size(LogicalSize::new(left_w, content_h));
                 let _ = wv.show();
+                set_webview_media_suspended(&wv, false);
             } else if has_split && split_web_tab_id.as_deref() == Some(tab_id.as_str()) {
                 let _ = wv.set_position(LogicalPosition::new(right_x, top_h));
                 let _ = wv.set_size(LogicalSize::new(right_w, content_h));
                 let _ = wv.show();
+                set_webview_media_suspended(&wv, false);
             } else {
                 let _ = wv.hide();
+                if video_memory_saver && can_suspend_media {
+                    set_webview_media_suspended(&wv, true);
+                }
             }
         }
     }

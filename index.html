@@ -86,6 +86,9 @@
             <button id="btn-reader" class="omnibox-mini-btn hidden" type="button" title="Reader Mode — clean article view (⌘⇧R)" aria-label="Reader Mode">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
             </button>
+            <button id="btn-yt-lite" class="omnibox-mini-btn hidden" type="button" title="Lite YouTube Mode — full-viewport low-RAM player (⌘⇧Y)" aria-label="Lite YouTube Mode">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="3"/><polygon points="10 9 15 12 10 15 10 9" fill="currentColor" stroke="none"/></svg>
+            </button>
             <button id="btn-dark-mode" class="omnibox-mini-btn hidden" type="button" title="Per-Site Dark Mode — smart invert for bright docs/wikis (⌘⇧D)" aria-label="Per-Site Dark Mode">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3v18a9 9 0 0 0 0-18z" fill="currentColor"/></svg>
             </button>
@@ -572,6 +575,35 @@
                       <p class="setting-hint">Hides the Up Next recommendation sidebar on watch pages.</p>
                     </div>
                     <input id="set-yt-sidebar" type="checkbox" class="toggle" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-video-mem-saver">Video Memory Saver (H.264 + Suspend)</label>
+                      <p class="setting-hint">Forces hardware H.264 decoding, disables Ambient Mode &amp; hover previews, and suspends hidden silent tabs.</p>
+                    </div>
+                    <input id="set-video-mem-saver" type="checkbox" class="toggle" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-video-max-quality">Max Video Quality</label>
+                      <p class="setting-hint">Caps YouTube stream resolution to reduce MSE &amp; GPU frame buffer RAM.</p>
+                    </div>
+                    <select id="set-video-max-quality">
+                      <option value="1080p">1080p (Recommended)</option>
+                      <option value="720p">720p (Lower RAM)</option>
+                      <option value="480p">480p (Ultra-Low RAM)</option>
+                      <option value="auto">Auto (No cap)</option>
+                    </select>
+                  </div>
+
+                  <div class="setting-row">
+                    <div>
+                      <label for="set-video-block-60fps">Cap 60fps Video to 30fps</label>
+                      <p class="setting-hint">Rejects high-framerate streams to cut GPU decode memory &amp; battery use.</p>
+                    </div>
+                    <input id="set-video-block-60fps" type="checkbox" class="toggle" />
                   </div>
 
                   <div class="setting-row">

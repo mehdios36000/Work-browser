@@ -248,7 +248,12 @@ pub fn general_adblock_rules_json_with_config(
 /// Native WebKit Content Blocker rules scoped specifically to YouTube ad endpoints & cosmetic ad containers.
 /// Never blocks googlevideo.com or /youtubei/v1/player so video playback remains intact.
 pub fn youtube_adblock_rules_json() -> String {
-    let yt_domains = serde_json::json!(["*youtube.com", "*youtu.be", "*music.youtube.com"]);
+    let yt_domains = serde_json::json!([
+        "*youtube.com",
+        "*youtube-nocookie.com",
+        "*youtu.be",
+        "*music.youtube.com"
+    ]);
 
     let rules = serde_json::json!([
         {
@@ -292,7 +297,7 @@ pub fn youtube_adblock_rules_json() -> String {
 pub const YOUTUBE_ADBLOCK_JS: &str = r#"
 (() => {
   const host = (location.hostname || '').toLowerCase();
-  if (!/(^|\.)youtube\.com$|(^|\.)youtu\.be$/.test(host)) return;
+  if (!/(^|\.)youtube\.com$|(^|\.)youtube-nocookie\.com$|(^|\.)youtu\.be$/.test(host)) return;
   if (window.__wbYtAdblockInstalled) return;
   window.__wbYtAdblockInstalled = true;
 
@@ -520,7 +525,7 @@ pub fn build_restore_scroll_js(scroll_y: f64) -> String {
 pub const YOUTUBE_SPONSORBLOCK_JS: &str = r#"
 (() => {
   const host = (location.hostname || '').toLowerCase();
-  if (!/(^|\.)youtube\.com$|(^|\.)youtu\.be$/.test(host)) return;
+  if (!/(^|\.)youtube\.com$|(^|\.)youtube-nocookie\.com$|(^|\.)youtu\.be$/.test(host)) return;
   if (window.__wbSponsorBlockInstalled) return;
   window.__wbSponsorBlockInstalled = true;
 
@@ -541,6 +546,8 @@ pub const YOUTUBE_SPONSORBLOCK_JS: &str = r#"
     try {
       const u = new URL(location.href);
       if (u.pathname === '/watch') return u.searchParams.get('v');
+      if (u.pathname.startsWith('/embed/')) return u.pathname.slice(7).split('/')[0] || null;
+      if (u.pathname.startsWith('/shorts/')) return u.pathname.slice(8).split('/')[0] || null;
     } catch (_) {}
     return null;
   }
@@ -697,7 +704,7 @@ pub fn youtube_clean_toggle_js(
         format!(
             r#"(() => {{
   const host = (location.hostname || '').toLowerCase();
-  if (!/(^|\.)youtube\.com$|(^|\.)youtu\.be$/.test(host)) return;
+  if (!/(^|\.)youtube\.com$|(^|\.)youtube-nocookie\.com$|(^|\.)youtu\.be$/.test(host)) return;
   const apply = () => {{
     let style = document.getElementById('wb-yt-clean-style');
     if (!style) {{
@@ -715,6 +722,330 @@ pub fn youtube_clean_toggle_js(
         r#"(() => {
   const el = document.getElementById('wb-yt-clean-style');
   if (el) el.remove();
+})();"#
+            .to_string()
+    }
+}
+
+/// Builds a JS snippet for Video Memory Saver:
+/// - Forces Apple Silicon hardware H.264/AVC1 decoding by rejecting VP8/VP9/AV1 in MSE & canPlayType
+/// - Optionally caps framerate to 30fps
+/// - On YouTube (including youtube-nocookie.com embeds): caps max resolution (1080p/720p/480p),
+///   disables Ambient Mode canvas, and strips inline hover-preview payloads.
+pub fn video_memory_saver_js(enabled: bool, max_quality: &str, block_60fps: bool) -> String {
+    let quality = match max_quality {
+        "auto" | "1080p" | "720p" | "480p" => max_quality,
+        _ => "1080p",
+    };
+    let quality_json = serde_json::to_string(quality).unwrap_or_else(|_| "\"1080p\"".to_string());
+    let enabled_js = if enabled { "true" } else { "false" };
+    let block60_js = if block_60fps { "true" } else { "false" };
+
+    format!(
+        r#"(() => {{
+  window.__wbVideoMemCfg = {{
+    enabled: {enabled_js},
+    maxQuality: {quality_json},
+    block60fps: {block60_js}
+  }};
+
+  const getCfg = () => window.__wbVideoMemCfg || {{ enabled: true, maxQuality: '1080p', block60fps: false }};
+  const QUALITY_MAP = {{
+    '1080p': {{ height: 1080, yt: 'hd1080' }},
+    '720p': {{ height: 720, yt: 'hd720' }},
+    '480p': {{ height: 480, yt: 'large' }},
+  }};
+
+  function isBlockedMime(mime) {{
+    const cfg = getCfg();
+    if (!cfg.enabled || typeof mime !== 'string') return false;
+    const m = mime.toLowerCase();
+    if (/(?:codecs\s*=.*)?\b(?:vp8|vp08|vp9|vp09|av01|av1)\b/.test(m)) return true;
+    if (cfg.block60fps) {{
+      const match = m.match(/framerate\s*=\s*"?([0-9]+(?:\.[0-9]+)?)"?/);
+      if (match && parseFloat(match[1]) > 30) return true;
+    }}
+    return false;
+  }}
+
+  const host = (location.hostname || '').toLowerCase();
+  const isYt = /(^|\.)youtube\.com$|(^|\.)youtube-nocookie\.com$|(^|\.)youtu\.be$/.test(host);
+
+  function clampPlayerQuality() {{
+    if (!isYt) return;
+    const cfg = getCfg();
+    if (!cfg.enabled) return;
+    const qInfo = QUALITY_MAP[cfg.maxQuality];
+    if (!qInfo) return;
+    const player = document.querySelector('.html5-video-player');
+    if (!player) return;
+    try {{
+      const rank = {{ tiny: 144, small: 240, medium: 360, large: 480, hd720: 720, hd1080: 1080, hd1440: 1440, hd2160: 2160, highres: 4320 }};
+      const cur = typeof player.getPlaybackQuality === 'function' ? player.getPlaybackQuality() : null;
+      if (cur && rank[cur] && rank[cur] > qInfo.height) {{
+        if (typeof player.setPlaybackQualityRange === 'function') {{
+          player.setPlaybackQualityRange(qInfo.yt, qInfo.yt);
+        }}
+        if (typeof player.setPlaybackQuality === 'function') {{
+          player.setPlaybackQuality(qInfo.yt);
+        }}
+      }} else if (typeof player.setPlaybackQualityRange === 'function') {{
+        player.setPlaybackQualityRange('small', qInfo.yt);
+      }}
+    }} catch (_) {{}}
+  }}
+
+  function applyDomSettings() {{
+    if (!isYt) return;
+    const cfg = getCfg();
+    if (cfg.enabled) {{
+      try {{ localStorage.setItem('yt-player-cinematic-lighting', 'false'); }} catch (_) {{}}
+      const ensureStyle = () => {{
+        let style = document.getElementById('wb-video-mem-style');
+        if (!style) {{
+          style = document.createElement('style');
+          style.id = 'wb-video-mem-style';
+          (document.head || document.documentElement).appendChild(style);
+        }}
+        style.textContent = '#cinematics, #cinematics-container, .ytp-ambient-mode-canvas, ytd-video-preview, #video-preview {{ display: none !important; }}';
+      }};
+      if (document.head || document.documentElement) ensureStyle();
+      else document.addEventListener('DOMContentLoaded', ensureStyle, {{ once: true }});
+      clampPlayerQuality();
+    }} else {{
+      const style = document.getElementById('wb-video-mem-style');
+      if (style) style.remove();
+    }}
+  }}
+
+  window.__wbVideoMemApply = applyDomSettings;
+
+  if (window.__wbVideoMemInstalled) {{
+    applyDomSettings();
+    return;
+  }}
+  window.__wbVideoMemInstalled = true;
+
+  // 1. Universal hardware H.264 forcing via MediaSource, ManagedMediaSource, and HTMLMediaElement
+  try {{
+    if (window.MediaSource && typeof window.MediaSource.isTypeSupported === 'function') {{
+      const origMse = window.MediaSource.isTypeSupported.bind(window.MediaSource);
+      window.MediaSource.isTypeSupported = function(mime) {{
+        if (isBlockedMime(mime)) return false;
+        return origMse(mime);
+      }};
+    }}
+  }} catch (_) {{}}
+
+  try {{
+    if (window.ManagedMediaSource && typeof window.ManagedMediaSource.isTypeSupported === 'function') {{
+      const origMmse = window.ManagedMediaSource.isTypeSupported.bind(window.ManagedMediaSource);
+      window.ManagedMediaSource.isTypeSupported = function(mime) {{
+        if (isBlockedMime(mime)) return false;
+        return origMmse(mime);
+      }};
+    }}
+  }} catch (_) {{}}
+
+  try {{
+    const origCanPlay = HTMLMediaElement.prototype.canPlayType;
+    HTMLMediaElement.prototype.canPlayType = function(mime) {{
+      if (isBlockedMime(mime)) return '';
+      return origCanPlay.call(this, mime);
+    }};
+  }} catch (_) {{}}
+
+  if (!isYt) return;
+
+  // 2. YouTube adaptiveFormats quality cap & 60fps filter + inline hover preview stripping
+  function filterAdaptiveFormats(sd) {{
+    const cfg = getCfg();
+    if (!cfg.enabled || !sd || !Array.isArray(sd.adaptiveFormats)) return;
+    const qInfo = QUALITY_MAP[cfg.maxQuality];
+    const maxH = qInfo ? qInfo.height : 0;
+    if (!maxH && !cfg.block60fps) return;
+
+    const audio = [];
+    const videoAll = [];
+    const videoKept = [];
+    for (let i = 0; i < sd.adaptiveFormats.length; i++) {{
+      const f = sd.adaptiveFormats[i];
+      if (!f || typeof f !== 'object') continue;
+      const mime = String(f.mimeType || '').toLowerCase();
+      if (mime.startsWith('video/')) {{
+        videoAll.push(f);
+        const h = Number(f.height) || 0;
+        const fps = Number(f.fps) || 0;
+        const overH = maxH > 0 && h > maxH;
+        const overFps = cfg.block60fps && fps > 30;
+        if (!overH && !overFps) videoKept.push(f);
+      }} else {{
+        audio.push(f);
+      }}
+    }}
+    // Never drop the last remaining video format so unusual encodes keep playing
+    if (videoAll.length > 0 && videoKept.length > 0 && videoKept.length < videoAll.length) {{
+      sd.adaptiveFormats = audio.concat(videoKept);
+    }}
+  }}
+
+  function stripInlinePreviews(obj, depth) {{
+    if (!obj || typeof obj !== 'object' || depth > 8) return;
+    if (Array.isArray(obj)) {{
+      for (let i = 0; i < obj.length; i++) stripInlinePreviews(obj[i], depth + 1);
+      return;
+    }}
+    if ('inlinePlaybackEndpoint' in obj) {{
+      try {{ delete obj.inlinePlaybackEndpoint; }} catch (_) {{ obj.inlinePlaybackEndpoint = undefined; }}
+    }}
+    for (const k in obj) {{
+      if (Object.prototype.hasOwnProperty.call(obj, k)) {{
+        const v = obj[k];
+        if (v && typeof v === 'object') stripInlinePreviews(v, depth + 1);
+      }}
+    }}
+  }}
+
+  function pruneVideoPayload(obj) {{
+    const cfg = getCfg();
+    if (!cfg.enabled || !obj || typeof obj !== 'object') return obj;
+    if (obj.streamingData) filterAdaptiveFormats(obj.streamingData);
+    if (obj.playerResponse && obj.playerResponse.streamingData) {{
+      filterAdaptiveFormats(obj.playerResponse.streamingData);
+    }}
+    if ('contents' in obj || 'onResponseReceivedActions' in obj || 'onResponseReceivedEndpoints' in obj || 'inlinePlaybackEndpoint' in obj) {{
+      stripInlinePreviews(obj, 0);
+    }}
+    if (window.__wbYtLiteMode) {{
+      try {{ delete obj.secondaryResults; }} catch (_) {{ obj.secondaryResults = undefined; }}
+      try {{ delete obj.engagementPanels; }} catch (_) {{ obj.engagementPanels = undefined; }}
+      try {{ delete obj.liveChatRenderer; }} catch (_) {{ obj.liveChatRenderer = undefined; }}
+      if (obj.contents && obj.contents.twoColumnWatchNextResults) {{
+        try {{ delete obj.contents.twoColumnWatchNextResults.secondaryResults; }} catch (_) {{}}
+      }}
+    }}
+    return obj;
+  }}
+
+  try {{
+    let initialVal = window.ytInitialPlayerResponse;
+    if (initialVal) pruneVideoPayload(initialVal);
+    Object.defineProperty(window, 'ytInitialPlayerResponse', {{
+      configurable: true,
+      get() {{ return initialVal; }},
+      set(v) {{ initialVal = pruneVideoPayload(v); }}
+    }});
+  }} catch (_) {{}}
+
+  try {{
+    const origParse = JSON.parse;
+    JSON.parse = function(text, reviver) {{
+      const res = origParse.call(this, text, reviver);
+      if (res && typeof res === 'object') {{
+        if ('streamingData' in res || 'playerResponse' in res || 'inlinePlaybackEndpoint' in res) {{
+          pruneVideoPayload(res);
+        }}
+      }}
+      return res;
+    }};
+  }} catch (_) {{}}
+
+  try {{
+    const origJson = Response.prototype.json;
+    Response.prototype.json = function() {{
+      return origJson.apply(this, arguments).then((data) => {{
+        if (data && typeof data === 'object') {{
+          if ('streamingData' in data || 'playerResponse' in data || 'contents' in data || 'onResponseReceivedActions' in data) {{
+            pruneVideoPayload(data);
+          }}
+        }}
+        return data;
+      }});
+    }};
+  }} catch (_) {{}}
+
+  applyDomSettings();
+  window.addEventListener('yt-navigate-finish', () => {{
+    setTimeout(clampPlayerQuality, 400);
+    setTimeout(clampPlayerQuality, 1500);
+  }});
+  document.addEventListener('DOMContentLoaded', () => {{
+    setTimeout(clampPlayerQuality, 500);
+  }}, {{ once: true }});
+}})();"#
+    )
+}
+
+/// Builds a JS snippet that toggles in-page Lite YouTube Mode:
+/// - Expands the native HTML5 player to fill 100% of the viewport on a pure black background
+/// - Hides header, sidebar, comments, related videos, merch, and live chat
+/// - Purges heavy decoded thumbnail images & live chat/comment subtrees to free WebContent/GPU RAM
+/// Works on 100% of YouTube videos with zero reloads, zero rebuffering, and no embed Error 150/152/153.
+pub fn youtube_lite_mode_js(enabled: bool) -> String {
+    if enabled {
+        r#"(() => {
+  const host = (location.hostname || '').toLowerCase();
+  if (!/(^|\.)youtube\.com$|(^|\.)youtube-nocookie\.com$|(^|\.)youtu\.be$/.test(host)) return;
+  window.__wbYtLiteMode = true;
+
+  let style = document.getElementById('wb-yt-lite-style');
+  if (!style) {
+    style = document.createElement('style');
+    style.id = 'wb-yt-lite-style';
+    (document.head || document.documentElement).appendChild(style);
+  }
+  style.textContent = `
+    html, body, ytd-app, #page-manager, ytd-watch-flexy {
+      background: #000 !important;
+      overflow: hidden !important;
+    }
+    #masthead-container, #guide, ytd-mini-guide-renderer,
+    #secondary, #secondary-inner, #below, #comments, #related,
+    ytd-live-chat-frame, #chat-container, ytd-merch-shelf-renderer,
+    ytd-watch-metadata, #cinematics, #cinematics-container {
+      display: none !important;
+    }
+    #player-container-outer, #player-container-inner, #player-container,
+    #movie_player, .html5-video-player {
+      position: fixed !important;
+      inset: 0 !important;
+      width: 100vw !important;
+      height: 100vh !important;
+      max-width: 100vw !important;
+      max-height: 100vh !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      z-index: 9999 !important;
+      background: #000 !important;
+    }
+    .html5-video-container, video.html5-main-video {
+      width: 100vw !important;
+      height: 100vh !important;
+      left: 0 !important;
+      top: 0 !important;
+      object-fit: contain !important;
+    }
+  `;
+
+  try {
+    document.querySelectorAll('ytd-live-chat-frame, #comments #contents').forEach((el) => el.remove());
+    document.querySelectorAll('#secondary img, #related img, #comments img').forEach((img) => {
+      img.removeAttribute('src');
+      img.removeAttribute('srcset');
+    });
+  } catch (_) {}
+
+  window.dispatchEvent(new Event('resize'));
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 120);
+})();"#
+            .to_string()
+    } else {
+        r#"(() => {
+  window.__wbYtLiteMode = false;
+  const style = document.getElementById('wb-yt-lite-style');
+  if (style) style.remove();
+  window.dispatchEvent(new Event('resize'));
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 120);
 })();"#
             .to_string()
     }
@@ -1515,6 +1846,61 @@ mod macos {
         });
     }
 
+    /// Suspends or resumes all media playback in a WKWebView using macOS native API
+    /// (verified safely via `respondsToSelector:`).
+    pub fn set_media_suspended(webview: &tauri::Webview, suspended: bool) {
+        let _ = webview.with_webview(move |platform_wv| unsafe {
+            use objc2::runtime::{AnyObject, Bool};
+            use objc2::{msg_send, sel};
+
+            let wk_ptr: *mut AnyObject = platform_wv.inner().cast();
+            if wk_ptr.is_null() {
+                return;
+            }
+            let can_suspend: Bool = msg_send![
+                wk_ptr,
+                respondsToSelector: sel!(setAllMediaPlaybackSuspended:completionHandler:)
+            ];
+            if can_suspend.as_bool() {
+                let handler: *mut AnyObject = std::ptr::null_mut();
+                let _: () = msg_send![
+                    wk_ptr,
+                    setAllMediaPlaybackSuspended: Bool::from(suspended),
+                    completionHandler: handler
+                ];
+            }
+        });
+    }
+
+    /// Loads a URL in a WKWebView with an explicit HTTP `Referer` header (required by YouTube `/embed/`).
+    pub fn navigate_with_referer(webview: &tauri::Webview, url: &str, referer: &str) {
+        let url_owned = url.to_string();
+        let ref_owned = referer.to_string();
+        let _ = webview.with_webview(move |platform_wv| unsafe {
+            use objc2::runtime::AnyObject;
+            use objc2::{class, msg_send};
+
+            let wk_ptr: *mut AnyObject = platform_wv.inner().cast();
+            if wk_ptr.is_null() {
+                return;
+            }
+            let ns_url_str = NSString::from_str(&url_owned);
+            let ns_url: *mut AnyObject = msg_send![class!(NSURL), URLWithString: &*ns_url_str];
+            if ns_url.is_null() {
+                return;
+            }
+            let req: *mut AnyObject =
+                msg_send![class!(NSMutableURLRequest), requestWithURL: ns_url];
+            if req.is_null() {
+                return;
+            }
+            let header_name = NSString::from_str("Referer");
+            let header_val = NSString::from_str(&ref_owned);
+            let _: () = msg_send![req, setValue: &*header_val, forHTTPHeaderField: &*header_name];
+            let _: *mut AnyObject = msg_send![wk_ptr, loadRequest: req];
+        });
+    }
+
     /// Applies current AdBlock rules to every currently awake tab WebView.
     pub fn sync_all_tab_webviews(app: &AppHandle, general_enabled: bool, youtube_enabled: bool) {
         let app_clone = app.clone();
@@ -1772,6 +2158,25 @@ pub fn set_webview_muted(webview: &tauri::Webview, muted: bool) {
     let _ = (webview, muted);
 }
 
+pub fn set_webview_media_suspended(webview: &tauri::Webview, suspended: bool) {
+    #[cfg(target_os = "macos")]
+    macos::set_media_suspended(webview, suspended);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (webview, suspended);
+}
+
+pub fn navigate_webview_with_referer(webview: &tauri::Webview, url: &str, referer: &str) {
+    #[cfg(target_os = "macos")]
+    macos::navigate_with_referer(webview, url, referer);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = referer;
+        if let Ok(parsed) = url::Url::parse(url) {
+            let _ = webview.navigate(parsed);
+        }
+    }
+}
+
 pub fn sync_content_blockers_to_all_tabs(
     app: &AppHandle,
     general_enabled: bool,
@@ -1867,7 +2272,28 @@ mod tests {
         let json = youtube_adblock_rules_json();
         assert_valid_webkit_rule_list(&json);
         assert!(json.contains("ytd-ad-slot-renderer"));
+        assert!(json.contains("*youtube-nocookie.com"));
         assert!(!json.contains("googlevideo.com"));
+    }
+
+    #[test]
+    fn video_memory_saver_js_embeds_config() {
+        let js = video_memory_saver_js(true, "1080p", true);
+        assert!(js.contains("enabled: true"));
+        assert!(js.contains("maxQuality: \"1080p\""));
+        assert!(js.contains("block60fps: true"));
+        assert!(js.contains("MediaSource.isTypeSupported"));
+    }
+
+    #[test]
+    fn youtube_lite_mode_js_toggles_cleanly() {
+        let on = youtube_lite_mode_js(true);
+        assert!(on.contains("window.__wbYtLiteMode = true"));
+        assert!(on.contains("wb-yt-lite-style"));
+        assert!(on.contains("ytd-live-chat-frame"));
+        let off = youtube_lite_mode_js(false);
+        assert!(off.contains("window.__wbYtLiteMode = false"));
+        assert!(off.contains("style.remove()"));
     }
 
     #[test]

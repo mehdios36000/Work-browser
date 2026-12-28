@@ -1,7 +1,7 @@
 {
   "name": "work-browser",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Ultra-lightweight macOS browser with aggressive tab sleeping for 8GB Apple Silicon Macs",
   "type": "module",
   "scripts": {

@@ -128,6 +128,8 @@ pub struct TabInfo {
     pub private: bool,
     #[serde(default)]
     pub reader_mode: bool,
+    #[serde(default)]
+    pub yt_lite_mode: bool,
     #[serde(default = "default_playback_rate")]
     pub playback_rate: f64,
     #[serde(default)]
@@ -158,6 +160,10 @@ fn default_low_ram_sleep_mb() -> u64 {
     1024
 }
 
+fn default_video_max_quality() -> String {
+    "1080p".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserSettings {
     pub max_awake_tabs: usize,
@@ -179,6 +185,12 @@ pub struct BrowserSettings {
     pub yt_hide_comments: bool,
     #[serde(default)]
     pub yt_hide_sidebar: bool,
+    #[serde(default = "default_true")]
+    pub video_memory_saver: bool,
+    #[serde(default = "default_video_max_quality")]
+    pub video_max_quality: String,
+    #[serde(default)]
+    pub video_block_60fps: bool,
     #[serde(default = "default_true")]
     pub strip_tracking_params: bool,
     #[serde(default = "default_true")]
@@ -217,6 +229,9 @@ impl Default for BrowserSettings {
             yt_hide_home_feed: false,
             yt_hide_comments: false,
             yt_hide_sidebar: false,
+            video_memory_saver: true,
+            video_max_quality: default_video_max_quality(),
+            video_block_60fps: false,
             strip_tracking_params: true,
             auto_reject_cookies: true,
             dark_mode_domains: Vec::new(),

@@ -37,12 +37,14 @@ struct RawSegment {
     category: String,
 }
 
-/// Extracts an 11-character YouTube video ID from standard watch, youtu.be, embed, or music URLs.
+/// Extracts an 11-character YouTube video ID from standard watch, youtu.be, embed, shorts, or nocookie URLs.
 pub fn extract_youtube_video_id(raw_url: &str) -> Option<String> {
     let parsed = Url::parse(raw_url).ok()?;
     let host = parsed.host_str()?.to_lowercase();
     let is_yt = host == "youtube.com"
         || host.ends_with(".youtube.com")
+        || host == "youtube-nocookie.com"
+        || host.ends_with(".youtube-nocookie.com")
         || host == "youtu.be"
         || host.ends_with(".youtu.be");
     if !is_yt {
@@ -58,6 +60,8 @@ pub fn extract_youtube_video_id(raw_url: &str) -> Option<String> {
             .map(|(_, v)| v.to_string())?
     } else if let Some(rest) = parsed.path().strip_prefix("/embed/") {
         rest.split('/').next()?.to_string()
+    } else if let Some(rest) = parsed.path().strip_prefix("/shorts/") {
+        rest.split('/').next()?.to_string()
     } else {
         return None;
     };
@@ -72,6 +76,23 @@ pub fn extract_youtube_video_id(raw_url: &str) -> Option<String> {
         None
     }
 }
+
+/// Returns true if `raw_url` is a YouTube `/embed/` URL (either `youtube.com` or `youtube-nocookie.com`).
+pub fn is_youtube_embed_url(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str().map(|h| h.to_lowercase()) else {
+        return false;
+    };
+    let is_yt = host == "youtube.com"
+        || host.ends_with(".youtube.com")
+        || host == "youtube-nocookie.com"
+        || host.ends_with(".youtube-nocookie.com");
+    is_yt && parsed.path().starts_with("/embed/")
+}
+
+
 
 /// Pure-Rust SHA-256 returning lowercase hex digest (zero external crates).
 pub fn sha256_hex(input: &[u8]) -> String {
@@ -297,6 +318,14 @@ mod tests {
             Some("dQw4w9WgXcQ".to_string())
         );
         assert_eq!(
+            extract_youtube_video_id("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?autoplay=1"),
+            Some("dQw4w9WgXcQ".to_string())
+        );
+        assert_eq!(
+            extract_youtube_video_id("https://www.youtube.com/shorts/dQw4w9WgXcQ"),
+            Some("dQw4w9WgXcQ".to_string())
+        );
+        assert_eq!(
             extract_youtube_video_id("https://www.youtube.com/"),
             None
         );
@@ -304,6 +333,13 @@ mod tests {
             extract_youtube_video_id("https://www.chess.com/play"),
             None
         );
+    }
+
+    #[test]
+    fn detects_youtube_embed_urls() {
+        assert!(is_youtube_embed_url("https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1"));
+        assert!(is_youtube_embed_url("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"));
+        assert!(!is_youtube_embed_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
     }
 
     #[test]

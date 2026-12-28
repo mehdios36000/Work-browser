@@ -94,6 +94,7 @@ const speedPill = document.getElementById("speed-pill") as HTMLButtonElement;
 const zoomPill = document.getElementById("zoom-pill") as HTMLButtonElement;
 const btnBookmark = document.getElementById("btn-bookmark") as HTMLButtonElement;
 const btnReader = document.getElementById("btn-reader") as HTMLButtonElement;
+const btnYtLite = document.getElementById("btn-yt-lite") as HTMLButtonElement;
 const btnDarkMode = document.getElementById("btn-dark-mode") as HTMLButtonElement;
 const bookmarksBar = document.getElementById("bookmarks-bar") as HTMLDivElement;
 const bookmarksBarItems = document.getElementById("bookmarks-bar-items") as HTMLDivElement;
@@ -236,6 +237,9 @@ const setYtShorts = document.getElementById("set-yt-shorts") as HTMLInputElement
 const setYtHome = document.getElementById("set-yt-home") as HTMLInputElement;
 const setYtComments = document.getElementById("set-yt-comments") as HTMLInputElement;
 const setYtSidebar = document.getElementById("set-yt-sidebar") as HTMLInputElement;
+const setVideoMemSaver = document.getElementById("set-video-mem-saver") as HTMLInputElement;
+const setVideoMaxQuality = document.getElementById("set-video-max-quality") as HTMLSelectElement;
+const setVideoBlock60fps = document.getElementById("set-video-block-60fps") as HTMLInputElement;
 const setStripTrackers = document.getElementById("set-strip-trackers") as HTMLInputElement;
 const setTrackersHint = document.getElementById("set-trackers-hint") as HTMLParagraphElement;
 const setCookieReject = document.getElementById("set-cookie-reject") as HTMLInputElement;
@@ -707,6 +711,21 @@ function renderToolbar(snap: BrowserSnapshot): void {
   btnReader.classList.toggle("hidden", !isWebTab);
   btnReader.classList.toggle("active", Boolean(active?.reader_mode));
 
+  const isYtVideo =
+    Boolean(active && isWebTab) &&
+    /^https?:\/\/([^/]*\.)?(youtube\.com|youtube-nocookie\.com|youtu\.be)\//i.test(active!.url) &&
+    (/\/watch\?.*v=/.test(active!.url) ||
+      /\/embed\/[A-Za-z0-9_-]{11}/.test(active!.url) ||
+      /\/shorts\/[A-Za-z0-9_-]{11}/.test(active!.url) ||
+      /youtu\.be\/[A-Za-z0-9_-]{11}/.test(active!.url));
+  const isYtEmbed = isYtVideo && /\/embed\/[A-Za-z0-9_-]{11}/.test(active!.url);
+  const isYtLiteActive = Boolean(active?.yt_lite_mode) || isYtEmbed;
+  btnYtLite.classList.toggle("hidden", !isYtVideo);
+  btnYtLite.classList.toggle("active", isYtLiteActive);
+  btnYtLite.title = isYtLiteActive
+    ? "Exit Lite YouTube Mode (⌘⇧Y)"
+    : "Lite YouTube Mode — full-viewport low-RAM player (⌘⇧Y)";
+
   renderBookmarksBar(snap);
 
   const activeHost = active && isWebTab ? hostFromUrl(active.url).toLowerCase() : "";
@@ -1144,6 +1163,9 @@ function populateSettingsForm(snap: BrowserSnapshot): void {
   setYtHome.checked = settings.yt_hide_home_feed;
   setYtComments.checked = settings.yt_hide_comments;
   setYtSidebar.checked = settings.yt_hide_sidebar;
+  setVideoMemSaver.checked = settings.video_memory_saver !== false;
+  setVideoMaxQuality.value = settings.video_max_quality || "1080p";
+  setVideoBlock60fps.checked = Boolean(settings.video_block_60fps);
   setStripTrackers.checked = settings.strip_tracking_params;
   setTrackersHint.textContent = `Automatically strips ?utm_*, fbclid, gclid, si= before navigating (${stats.stripped_trackers_count} stripped this session).`;
   setCookieReject.checked = settings.auto_reject_cookies;
@@ -1673,6 +1695,9 @@ btnFocusNoticeDismiss.addEventListener("click", () => {
 // Reader Mode, Per-Site Dark Mode & Video Speed Controller
 btnReader.addEventListener("click", () => {
   void invoke("toggle_reader_mode");
+});
+btnYtLite.addEventListener("click", () => {
+  void invoke("toggle_youtube_lite");
 });
 btnDarkMode.addEventListener("click", () => {
   void invoke("toggle_dark_mode_site");
@@ -2279,6 +2304,9 @@ settingsForm.addEventListener("submit", async (e) => {
     yt_hide_home_feed: setYtHome.checked,
     yt_hide_comments: setYtComments.checked,
     yt_hide_sidebar: setYtSidebar.checked,
+    video_memory_saver: setVideoMemSaver.checked,
+    video_max_quality: setVideoMaxQuality.value || "1080p",
+    video_block_60fps: setVideoBlock60fps.checked,
     strip_tracking_params: setStripTrackers.checked,
     auto_reject_cookies: setCookieReject.checked,
     strict_popup_blocker: setPopupBlocker.checked,

@@ -2,6 +2,16 @@
 
 All notable changes to Work Browser are documented in this file.
 
+## [0.4.0] - 2026-12-28
+
+### Performance & Memory
+- **Video Memory Saver (enabled by default, 1080p cap)**: Forces Apple Silicon hardware H.264/AVC1 decoding by rejecting VP8/VP9/AV1 in `MediaSource.isTypeSupported`, `ManagedMediaSource.isTypeSupported`, and `HTMLMediaElement.canPlayType`, with an optional 60fps → 30fps cap in Settings and the Command Palette.
+- **YouTube RAM & GPU trims**: Caps YouTube `adaptiveFormats` and player quality (default `1080p`; configurable `1080p` / `720p` / `480p` / `Auto`), disables Ambient Mode (`yt-player-cinematic-lighting` and canvas hiding), and strips/hides inline hover video previews (`inlinePlaybackEndpoint`).
+- **Native macOS background media suspension**: Calls `WKWebView.setAllMediaPlaybackSuspended:completionHandler:` when hiding silent background tabs (preserving tabs actively playing unmuted audio) and resumes visible/split tabs.
+
+### Added
+- **Lite YouTube Mode (`⌘⇧Y`)**: Added an in-page full-viewport low-RAM player toggle (omnibox button, **View → Lite YouTube Mode**, and Command Palette) that expands the native YouTube player on a black background, hides header/sidebar/comments/live chat/merch, purges heavy decoded thumbnails and chat/comment subtrees, and skips allocating `secondaryResults` / `engagementPanels` / `liveChatRenderer` on subsequent navigations — zero reloads and zero embed errors.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added

@@ -57,7 +57,8 @@ use crate::tabs::{
     toggle_bookmarks_bar_internal, toggle_dark_mode_site_internal, toggle_keep_awake_tab_internal,
     toggle_link_hints_internal,
     toggle_mute_tab_internal, toggle_pin_internal, toggle_pip_internal, toggle_reader_mode_internal,
-    toggle_split_view_internal, toggle_workspace_isolated_internal, update_settings_internal,
+    toggle_split_view_internal, toggle_workspace_isolated_internal, toggle_youtube_lite_internal,
+    update_settings_internal,
     BrowserSnapshot, BrowserState, SecondaryWindowState, CHROME_HEIGHT, CHROME_WEBVIEW_LABEL,
     MAIN_WINDOW_LABEL, NEWTAB_URL,
 };
@@ -508,6 +509,11 @@ fn toggle_reader_mode(app: AppHandle) {
 }
 
 #[tauri::command]
+fn toggle_youtube_lite(app: AppHandle) {
+    toggle_youtube_lite_internal(&app);
+}
+
+#[tauri::command]
 fn toggle_link_hints(app: AppHandle) {
     toggle_link_hints_internal(&app);
 }
@@ -926,6 +932,9 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry
     let toggle_reader = MenuItemBuilder::with_id("toggle-reader", "Toggle Reader Mode")
         .accelerator("CmdOrCtrl+Shift+R")
         .build(app)?;
+    let toggle_yt_lite = MenuItemBuilder::with_id("toggle-yt-lite", "Lite YouTube Mode")
+        .accelerator("CmdOrCtrl+Shift+Y")
+        .build(app)?;
     let toggle_dark = MenuItemBuilder::with_id("toggle-dark-mode", "Toggle Per-Site Dark Mode")
         .accelerator("CmdOrCtrl+Shift+D")
         .build(app)?;
@@ -951,6 +960,7 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry
         .item(&zoom_reset)
         .separator()
         .item(&toggle_reader)
+        .item(&toggle_yt_lite)
         .item(&toggle_dark)
         .item(&toggle_hints_item)
         .item(&toggle_split)
@@ -1144,6 +1154,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
             }
         }
         "toggle-reader" => toggle_reader_mode_internal(app),
+        "toggle-yt-lite" => toggle_youtube_lite_internal(app),
         "toggle-dark-mode" => toggle_dark_mode_site_internal(app),
         "toggle-link-hints" => toggle_link_hints_internal(app),
         "speed-up" => adjust_playback_rate_internal(app, 1, None),
@@ -1265,6 +1276,7 @@ pub fn run() {
             promote_peek,
             toggle_dark_mode_site,
             toggle_reader_mode,
+            toggle_youtube_lite,
             toggle_link_hints,
             open_download,
             reveal_download,

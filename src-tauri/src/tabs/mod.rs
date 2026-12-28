@@ -12,11 +12,13 @@ use crate::adblock::{
     apply_content_blockers, build_find_in_page_js, build_media_control_js, build_playback_rate_js,
     build_restore_scroll_js, capture_webview_interaction_state, dark_mode_toggle_js,
     eval_webview_js_string, harden_external_auth_window, harden_external_tab_webview,
-    open_webview_devtools, query_webview_playing_audio, refresh_google_session_status,
-    restore_webview_interaction_state, set_focus_content_blocker, set_webview_muted,
-    set_webview_page_zoom, sync_content_blockers_to_all_tabs, youtube_clean_toggle_js,
-    CLEAN_WEBVIEW_ENV_JS, PEEK_LINK_CLICK_JS, PIP_TOGGLE_JS, READER_MODE_TOGGLE_JS,
-    TAB_PAGE_STATE_JS, YOUTUBE_ADBLOCK_JS, YOUTUBE_SPONSORBLOCK_JS,
+    navigate_webview_with_referer, open_webview_devtools, query_webview_playing_audio,
+    refresh_google_session_status,
+    restore_webview_interaction_state, set_focus_content_blocker, set_webview_media_suspended,
+    set_webview_muted, set_webview_page_zoom, sync_content_blockers_to_all_tabs,
+    video_memory_saver_js, youtube_clean_toggle_js, youtube_lite_mode_js, CLEAN_WEBVIEW_ENV_JS, PEEK_LINK_CLICK_JS,
+    PIP_TOGGLE_JS, READER_MODE_TOGGLE_JS, TAB_PAGE_STATE_JS, YOUTUBE_ADBLOCK_JS,
+    YOUTUBE_SPONSORBLOCK_JS,
 };
 use crate::bookmarks::BookmarkState;
 use crate::focus::{is_domain_focus_blocked, FocusSnapshot};
@@ -29,7 +31,7 @@ use crate::persistence::{
 };
 use crate::popup_guard::{evaluate_popup, BlockedPopup, PopupDecision};
 use crate::privacy::{strip_tracking_params, COOKIE_AUTO_REJECT_JS};
-use crate::sponsorblock::sync_tab_sponsorblock;
+use crate::sponsorblock::{is_youtube_embed_url, sync_tab_sponsorblock};
 use crate::userscripts::UserscriptState;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -231,6 +233,7 @@ impl BrowserState {
                     zoom: 1.0,
                     private: false,
                     reader_mode: false,
+            yt_lite_mode: false,
                     playback_rate: 1.0,
                     keep_awake: false,
                     scroll_y: 0.0,
@@ -268,6 +271,7 @@ impl BrowserState {
                 tab.muted = false;
                 tab.private = false;
                 tab.reader_mode = false;
+                tab.yt_lite_mode = false;
                 tab.playback_rate = 1.0;
                 if tab.url == NEWTAB_URL {
                     tab.status = TabStatus::Awake;
@@ -349,6 +353,7 @@ impl BrowserState {
                     zoom: 1.0,
                     private: false,
                     reader_mode: false,
+            yt_lite_mode: false,
                     playback_rate: 1.0,
                     keep_awake: false,
                     scroll_y: 0.0,
@@ -660,6 +665,9 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
         yt_hide_home_feed,
         yt_hide_comments,
         yt_hide_sidebar,
+        video_mem_saver,
+        video_max_quality,
+        video_block_60fps,
         auto_reject_cookies,
         keyboard_hints_enabled,
         initial_dark_mode,
@@ -700,6 +708,9 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
             g.settings.yt_hide_home_feed,
             g.settings.yt_hide_comments,
             g.settings.yt_hide_sidebar,
+            g.settings.video_memory_saver,
+            g.settings.video_max_quality.clone(),
+            g.settings.video_block_60fps,
             g.settings.auto_reject_cookies,
             g.settings.keyboard_hints_enabled,
             dark_on,
@@ -729,7 +740,12 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
         .initialization_script(CLEAN_WEBVIEW_ENV_JS)
         .initialization_script(PEEK_LINK_CLICK_JS)
         .initialization_script(LINK_HINTS_JS)
-        .initialization_script(YOUTUBE_SPONSORBLOCK_JS);
+        .initialization_script(YOUTUBE_SPONSORBLOCK_JS)
+        .initialization_script(video_memory_saver_js(
+            video_mem_saver,
+            &video_max_quality,
+            video_block_60fps,
+        ));
 
     if !keyboard_hints_enabled {
         builder = builder.initialization_script(link_hints_config_js(false));
@@ -956,6 +972,7 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
                     tab.loading = is_loading;
                     if is_loading {
                         tab.reader_mode = false;
+                tab.yt_lite_mode = false;
                     }
                     if url_now.starts_with("http://") || url_now.starts_with("https://") {
                         tab.url = url_now.clone();
@@ -1176,6 +1193,9 @@ pub fn ensure_tab_webview(app: &AppHandle, tab_id: &str, url_str: &str) -> Resul
     if initial_muted {
         set_webview_muted(&webview, true);
     }
+    if is_youtube_embed_url(url_str) {
+        navigate_webview_with_referer(&webview, url_str, "https://www.youtube.com/");
+    }
     // Restore native back/forward + scroll state if this tab was previously put to sleep
     let saved_interaction_state = {
         let state = app.state::<BrowserState>();
@@ -1395,6 +1415,7 @@ pub fn create_tab_with_options_internal(
             zoom,
             private,
             reader_mode: false,
+            yt_lite_mode: false,
             playback_rate: 1.0,
             keep_awake: false,
             scroll_y: 0.0,
@@ -1580,6 +1601,7 @@ pub fn close_tab_internal(app: &AppHandle, tab_id: &str) -> Result<(), String> {
                 zoom: 1.0,
                 private: false,
                 reader_mode: false,
+            yt_lite_mode: false,
                 playback_rate: 1.0,
                 keep_awake: false,
                 scroll_y: 0.0,
@@ -1679,6 +1701,7 @@ pub fn navigate_active_internal(app: &AppHandle, raw_input: &str) -> Result<(), 
             tab.status = TabStatus::Awake;
             tab.loading = url != NEWTAB_URL;
             tab.reader_mode = false;
+                tab.yt_lite_mode = false;
             tab.zoom = domain_zoom;
             tab.last_active_ms = now;
         }
@@ -1691,9 +1714,13 @@ pub fn navigate_active_internal(app: &AppHandle, raw_input: &str) -> Result<(), 
     if target_url == NEWTAB_URL {
         destroy_tab_webview(app, &tab_id);
     } else if let Some(wv) = app.get_webview(&tab_id) {
-        let parsed = Url::parse(&target_url).map_err(|e| format!("Invalid URL: {e}"))?;
-        wv.navigate(parsed)
-            .map_err(|e| format!("Navigation failed: {e}"))?;
+        if is_youtube_embed_url(&target_url) {
+            navigate_webview_with_referer(&wv, &target_url, "https://www.youtube.com/");
+        } else {
+            let parsed = Url::parse(&target_url).map_err(|e| format!("Invalid URL: {e}"))?;
+            wv.navigate(parsed)
+                .map_err(|e| format!("Navigation failed: {e}"))?;
+        }
         set_webview_page_zoom(&wv, target_zoom);
     } else {
         ensure_tab_webview(app, &tab_id, &target_url)?;
@@ -2067,6 +2094,9 @@ pub fn update_settings_internal(app: &AppHandle, new_settings: BrowserSettings) 
         yt_home,
         yt_comments,
         yt_sidebar,
+        video_mem_saver,
+        video_max_quality,
+        video_block_60fps,
         keyboard_hints_on,
         focus_active,
         focus_domains,
@@ -2077,6 +2107,10 @@ pub fn update_settings_internal(app: &AppHandle, new_settings: BrowserSettings) 
             "https://vault.bitwarden.com".to_string()
         } else {
             new_settings.bitwarden_url.trim().to_string()
+        };
+        let max_quality = match new_settings.video_max_quality.as_str() {
+            "auto" | "1080p" | "720p" | "480p" => new_settings.video_max_quality.clone(),
+            _ => "1080p".to_string(),
         };
         g.settings = BrowserSettings {
             max_awake_tabs: new_settings.max_awake_tabs.clamp(1, 12),
@@ -2090,6 +2124,9 @@ pub fn update_settings_internal(app: &AppHandle, new_settings: BrowserSettings) 
             yt_hide_home_feed: new_settings.yt_hide_home_feed,
             yt_hide_comments: new_settings.yt_hide_comments,
             yt_hide_sidebar: new_settings.yt_hide_sidebar,
+            video_memory_saver: new_settings.video_memory_saver,
+            video_max_quality: max_quality,
+            video_block_60fps: new_settings.video_block_60fps,
             strip_tracking_params: new_settings.strip_tracking_params,
             auto_reject_cookies: new_settings.auto_reject_cookies,
             dark_mode_domains: new_settings.dark_mode_domains,
@@ -2118,6 +2155,9 @@ pub fn update_settings_internal(app: &AppHandle, new_settings: BrowserSettings) 
             g.settings.yt_hide_home_feed,
             g.settings.yt_hide_comments,
             g.settings.yt_hide_sidebar,
+            g.settings.video_memory_saver,
+            g.settings.video_max_quality.clone(),
+            g.settings.video_block_60fps,
             g.settings.keyboard_hints_enabled,
             g.focus_active,
             g.settings.focus_blocked_domains.clone(),
@@ -2129,13 +2169,15 @@ pub fn update_settings_internal(app: &AppHandle, new_settings: BrowserSettings) 
         set_focus_content_blocker(app, focus_domains, true);
     }
 
-    // Apply Clean YouTube (Shorts / Home Feed / Comments / Sidebar) & SponsorBlock toggles live
+    // Apply Clean YouTube (Shorts / Home Feed / Comments / Sidebar), Video Memory Saver & SponsorBlock toggles live
     let clean_js = youtube_clean_toggle_js(hide_shorts_on, yt_home, yt_comments, yt_sidebar);
+    let video_mem_js = video_memory_saver_js(video_mem_saver, &video_max_quality, video_block_60fps);
     let hints_cfg_js = link_hints_config_js(keyboard_hints_on);
     for (tid, url) in awake_tabs {
         if let Some(wv) = app.get_webview(&tid) {
             let _ = wv.eval(&hints_cfg_js);
-            if url.contains("youtube.com") || url.contains("youtu.be") {
+            let _ = wv.eval(&video_mem_js);
+            if url.contains("youtube.com") || url.contains("youtube-nocookie.com") || url.contains("youtu.be") {
                 let _ = wv.eval(&clean_js);
                 if !sponsorblock_on {
                     let _ = wv.eval(
@@ -2144,7 +2186,7 @@ pub fn update_settings_internal(app: &AppHandle, new_settings: BrowserSettings) 
                 }
             }
         }
-        if sponsorblock_on && (url.contains("youtube.com") || url.contains("youtu.be")) {
+        if sponsorblock_on && (url.contains("youtube.com") || url.contains("youtube-nocookie.com") || url.contains("youtu.be")) {
             sync_tab_sponsorblock(app, &tid, &url);
         }
     }
@@ -2156,6 +2198,7 @@ pub fn update_settings_internal(app: &AppHandle, new_settings: BrowserSettings) 
     for sec_label in sec_labels {
         if let Some(wv) = app.get_webview(&format!("{sec_label}-content")) {
             let _ = wv.eval(&hints_cfg_js);
+            let _ = wv.eval(&video_mem_js);
         }
     }
 
@@ -2289,6 +2332,7 @@ pub fn create_background_tab_internal(app: &AppHandle, raw_url: String) -> Resul
             zoom,
             private: false,
             reader_mode: false,
+            yt_lite_mode: false,
             playback_rate: 1.0,
             keep_awake: false,
             scroll_y: 0.0,

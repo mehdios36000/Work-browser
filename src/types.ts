@@ -118,6 +118,7 @@ export interface TabInfo {
   zoom: number;
   private: boolean;
   reader_mode: boolean;
+  yt_lite_mode: boolean;
   playback_rate: number;
   keep_awake: boolean;
   scroll_y: number;
@@ -142,6 +143,9 @@ export interface BrowserSettings {
   yt_hide_home_feed: boolean;
   yt_hide_comments: boolean;
   yt_hide_sidebar: boolean;
+  video_memory_saver: boolean;
+  video_max_quality: string;
+  video_block_60fps: boolean;
   strip_tracking_params: boolean;
   auto_reject_cookies: boolean;
   dark_mode_domains: string[];

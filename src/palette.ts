@@ -527,6 +527,30 @@ export function buildPaletteItems(
       run: () => updateSetting({ sponsorblock_enabled: !snap.settings.sponsorblock_enabled }),
     },
     {
+      id: "act:yt-lite",
+      title: activeTab?.yt_lite_mode
+        ? "Exit Lite YouTube Mode"
+        : "Toggle Lite YouTube Mode (Low-RAM Theater)",
+      subtitle: "Expand video player full-viewport and purge comments/sidebar/chat from RAM",
+      keywords: "youtube lite theater low ram memory video toggle",
+      shortcut: "⌘⇧Y",
+      run: () => invoke("toggle_youtube_lite"),
+    },
+    {
+      id: "act:video-mem-saver",
+      title: `Toggle Video Memory Saver (${snap.settings.video_memory_saver !== false ? "ON → OFF" : "OFF → ON"})`,
+      subtitle: "Force hardware H.264, disable Ambient Mode & hover previews",
+      keywords: "video memory saver h264 vp9 av1 ram youtube ambient",
+      run: () => updateSetting({ video_memory_saver: !(snap.settings.video_memory_saver !== false) }),
+    },
+    {
+      id: "act:video-cap-60fps",
+      title: `Toggle 60fps Video Cap (${snap.settings.video_block_60fps ? "ON → OFF" : "OFF → ON"})`,
+      subtitle: "Limit high-framerate video streams to 30fps to save RAM",
+      keywords: "60fps 30fps fps video framerate cap youtube memory",
+      run: () => updateSetting({ video_block_60fps: !snap.settings.video_block_60fps }),
+    },
+    {
       id: "act:shorts",
       title: `Toggle Hide YouTube Shorts (${snap.settings.hide_youtube_shorts ? "ON → OFF" : "OFF → ON"})`,
       subtitle: "Hide Shorts shelves & distractions on YouTube",

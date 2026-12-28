@@ -392,6 +392,65 @@ pub fn toggle_reader_mode_internal(app: &AppHandle) {
     state.emit_state(app);
 }
 
+pub fn toggle_youtube_lite_internal(app: &AppHandle) {
+    let state = app.state::<BrowserState>();
+    let (active_id, url) = {
+        let g = crate::sync_util::lock_or_recover(&state.inner);
+        let Some(aid) = g.active_tab_id.clone() else {
+            return;
+        };
+        let Some(tab) = g.tabs.iter().find(|t| t.id == aid) else {
+            return;
+        };
+        if tab.url == NEWTAB_URL || tab.status != TabStatus::Awake {
+            emit_toast(app, "Open a YouTube video to toggle Lite Mode");
+            return;
+        }
+        (aid, tab.url.clone())
+    };
+
+    let Some(video_id) = crate::sponsorblock::extract_youtube_video_id(&url) else {
+        emit_toast(app, "Open a YouTube video to toggle Lite Mode");
+        return;
+    };
+
+    // If the tab is currently on a legacy /embed/ URL, switch cleanly back to /watch
+    if crate::sponsorblock::is_youtube_embed_url(&url) {
+        {
+            let mut g = crate::sync_util::lock_or_recover(&state.inner);
+            if let Some(tab) = g.tabs.iter_mut().find(|t| t.id == active_id) {
+                tab.yt_lite_mode = false;
+            }
+        }
+        let watch_url = format!("https://www.youtube.com/watch?v={video_id}");
+        let _ = navigate_active_internal(app, &watch_url);
+        emit_toast(app, "Full YouTube Mode");
+        return;
+    }
+
+    let enabled = {
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
+        let Some(tab) = g.tabs.iter_mut().find(|t| t.id == active_id) else {
+            return;
+        };
+        tab.yt_lite_mode = !tab.yt_lite_mode;
+        tab.yt_lite_mode
+    };
+
+    if let Some(wv) = app.get_webview(&active_id) {
+        let _ = wv.eval(&youtube_lite_mode_js(enabled));
+    }
+    emit_toast(
+        app,
+        if enabled {
+            "Lite YouTube Mode (low RAM)"
+        } else {
+            "Full YouTube Mode"
+        },
+    );
+    state.emit_state(app);
+}
+
 pub fn toggle_link_hints_internal(app: &AppHandle) {
     let state = app.state::<BrowserState>();
     let active_id = {
@@ -850,6 +909,9 @@ pub fn open_secondary_window_internal(app: &AppHandle, raw_url: Option<String>) 
         target_url,
         adblock_on,
         yt_adblock_on,
+        video_mem_saver,
+        video_max_quality,
+        video_block_60fps,
         auto_reject_cookies,
         keyboard_hints_on,
     ) = {
@@ -871,6 +933,9 @@ pub fn open_secondary_window_internal(app: &AppHandle, raw_url: Option<String>) 
             url_str,
             g.settings.adblock_enabled,
             g.settings.youtube_adblock_enabled,
+            g.settings.video_memory_saver,
+            g.settings.video_max_quality.clone(),
+            g.settings.video_block_60fps,
             g.settings.auto_reject_cookies,
             g.settings.keyboard_hints_enabled,
         )
@@ -927,7 +992,12 @@ pub fn open_secondary_window_internal(app: &AppHandle, raw_url: Option<String>) 
         .initialization_script(CLEAN_WEBVIEW_ENV_JS)
         .initialization_script(PEEK_LINK_CLICK_JS)
         .initialization_script(LINK_HINTS_JS)
-        .initialization_script(YOUTUBE_SPONSORBLOCK_JS);
+        .initialization_script(YOUTUBE_SPONSORBLOCK_JS)
+        .initialization_script(video_memory_saver_js(
+            video_mem_saver,
+            &video_max_quality,
+            video_block_60fps,
+        ));
 
     if !keyboard_hints_on {
         content_builder = content_builder.initialization_script(link_hints_config_js(false));

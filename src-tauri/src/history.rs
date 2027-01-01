@@ -117,6 +117,18 @@ impl HistoryState {
         }
     }
 
+    pub fn stats(&self, app: &AppHandle) -> (usize, usize, u64) {
+        let count = {
+            let g = crate::sync_util::lock_or_recover(&self.inner);
+            g.entries.len()
+        };
+        let bytes = history_file_path(app)
+            .and_then(|p| fs::metadata(p).ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        (count, MAX_HISTORY_ENTRIES, bytes)
+    }
+
     pub fn search(&self, query: &str, limit: usize, now_ms: u64) -> Vec<HistoryEntry> {
         let g = crate::sync_util::lock_or_recover(&self.inner);
         search_entries(&g.entries, query, limit, now_ms)

@@ -77,7 +77,7 @@ impl BookmarkState {
         let Some(path) = bookmarks_file_path(app) else {
             return;
         };
-        if let Ok(json) = serde_json::to_string_pretty(&snapshot) {
+        if let Ok(json) = serde_json::to_string(&snapshot) {
             let tmp = path.with_extension("json.tmp");
             if fs::write(&tmp, json).is_ok() {
                 let _ = fs::rename(&tmp, &path);
@@ -88,6 +88,18 @@ impl BookmarkState {
     pub fn list(&self) -> Vec<BookmarkItem> {
         let g = crate::sync_util::lock_or_recover(&self.inner);
         g.items.clone()
+    }
+
+    pub fn stats(&self, app: &AppHandle) -> (usize, usize, u64) {
+        let count = {
+            let g = crate::sync_util::lock_or_recover(&self.inner);
+            g.items.len()
+        };
+        let bytes = bookmarks_file_path(app)
+            .and_then(|p| fs::metadata(p).ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        (count, MAX_BOOKMARKS, bytes)
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {

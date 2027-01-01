@@ -623,6 +623,14 @@ export function buildPaletteItems(
       },
     },
     {
+      id: "act:nerd-stats",
+      title: "Stats for Nerds (Memory & Performance Inspector)",
+      subtitle: "Inspect per-tab WebContent RAM, CPU, caches & optimization tips",
+      keywords: "stats nerds memory ram cpu performance processes diagnostics optimize",
+      shortcut: "⌘⌥S",
+      run: () => invoke("set_overlay_panel", { panel: "stats" }),
+    },
+    {
       id: "act:settings",
       title: "Open Browser Settings",
       subtitle: "Memory Saver, AdBlock, Bitwarden & Preferences",

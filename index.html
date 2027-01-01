@@ -37,7 +37,7 @@
             <span class="focus-dot"></span>
             <span id="focus-pill-text">Focus</span>
           </button>
-          <div id="ram-pill" class="ram-pill" title="Active WebViews and macOS available memory">
+          <div id="ram-pill" class="ram-pill" role="button" tabindex="0" title="Active WebViews &amp; RAM — Click or press ⌘⌥S for Stats for Nerds">
             <span class="ram-dot"></span>
             <span id="ram-pill-text">0/3 awake</span>
           </div>
@@ -289,6 +289,101 @@
               <span><kbd>↵</kbd> Run / Open</span>
               <span><kbd>⌥↵</kbd> Split View</span>
               <span>Type a URL or search query to jump right in</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Stats for Nerds Overlay (⌘⌥S) -->
+        <section id="view-stats" class="surface-view hidden">
+          <div class="stats-panel">
+            <div class="stats-header">
+              <div class="stats-title-row">
+                <h2>Stats for Nerds</h2>
+                <kbd class="stats-kbd">⌘⌥S</kbd>
+                <span id="stats-meta" class="stats-meta">Loading…</span>
+              </div>
+              <div class="stats-header-actions">
+                <label class="stats-live-toggle" title="Auto-refresh every 4 seconds while focused">
+                  <input id="stats-live-toggle" type="checkbox" checked />
+                  <span>Live 4s</span>
+                </label>
+                <button id="btn-stats-refresh" class="secondary-btn mini" type="button">Refresh</button>
+                <button id="btn-stats-copy" class="secondary-btn mini" type="button">Copy JSON</button>
+                <button id="btn-stats-trim-cache" class="secondary-btn mini" type="button" title="Flush WebKit in-memory image/script cache (keeps logins &amp; cookies)">Trim Cache</button>
+                <button id="btn-stats-sleep-idle" class="secondary-btn mini" type="button">Sleep Idle</button>
+                <button id="btn-stats-popout" class="secondary-btn mini" type="button" title="Open Stats for Nerds in its own window">Open in Window ↗</button>
+                <button id="btn-close-stats" class="icon-btn" type="button" title="Close (Esc)" aria-label="Close Stats">×</button>
+              </div>
+            </div>
+
+            <div class="stats-scroll">
+              <div id="stats-kpis" class="stats-kpis"></div>
+
+              <div class="stats-section">
+                <div class="stats-section-head">
+                  <h3>Optimization Tips</h3>
+                </div>
+                <div id="stats-recs" class="stats-recs"></div>
+              </div>
+
+              <div class="stats-section">
+                <div class="stats-section-head">
+                  <h3>Tabs &amp; WebContent Processes</h3>
+                  <span id="stats-tabs-summary" class="stats-section-sub"></span>
+                </div>
+                <div class="stats-table-wrap">
+                  <table class="stats-table">
+                    <thead>
+                      <tr>
+                        <th>Tab</th>
+                        <th>Space</th>
+                        <th>State</th>
+                        <th>PID</th>
+                        <th class="num">Footprint</th>
+                        <th class="num">CPU</th>
+                        <th class="num">Threads</th>
+                        <th class="num">Snapshot</th>
+                        <th class="num">Idle</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody id="stats-tabs-body"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="stats-grid-2">
+                <div class="stats-section">
+                  <div class="stats-section-head">
+                    <h3>Special WebViews</h3>
+                  </div>
+                  <div id="stats-special-body" class="stats-kv-list"></div>
+                </div>
+
+                <div class="stats-section">
+                  <div class="stats-section-head">
+                    <h3>Caches &amp; Storage</h3>
+                    <button id="btn-stats-clear-snapshots" class="secondary-btn mini" type="button">Clear Sleeping Snapshots</button>
+                  </div>
+                  <div id="stats-caches-body" class="stats-kv-list"></div>
+                </div>
+              </div>
+
+              <div class="stats-grid-2">
+                <div class="stats-section">
+                  <div class="stats-section-head">
+                    <h3>Workspaces</h3>
+                  </div>
+                  <div id="stats-workspaces-body" class="stats-kv-list"></div>
+                </div>
+
+                <div class="stats-section">
+                  <div class="stats-section-head">
+                    <h3>Active Performance Settings</h3>
+                  </div>
+                  <div id="stats-settings-pills" class="stats-pills"></div>
+                </div>
+              </div>
             </div>
           </div>
         </section>

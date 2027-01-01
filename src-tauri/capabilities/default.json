@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Capabilities restricted to the browser chrome UI webviews",
-  "webviews": ["chrome", "win-*-chrome"],
+  "webviews": ["chrome", "win-*-chrome", "nerd-stats"],
   "permissions": [
     "core:default"
   ]

@@ -2,6 +2,19 @@
 
 All notable changes to Work Browser are documented in this file.
 
+## [0.5.3] - 2027-01-01
+
+### Added
+- **Stats for Nerds (`⌘⌥S`)**: Added a live memory & performance inspector accessible via `⌘⌥S`, **View → Stats for Nerds**, clicking the RAM pill, or the Command Palette (`⌘K`). Uses zero-subprocess native macOS telemetry (`proc_pid_rusage`, `proc_pidinfo`, `mach_timebase_info`, `sysctlbyname`, and `host_statistics64`) to show browser physical footprint, RSS, system RAM/swap/compressed breakdown, macOS memory pressure (`Normal` / `Warn` / `Critical`), per-tab WebContent PIDs (with shared-process badges and inline heat bars), special WebViews, cache/storage sizes, workspace counts, active performance settings, actionable optimization tips, one-click actions (Go/Sleep/Close, Sleep Vault, Clear Sleeping Snapshots, Trim Cache), and **Copy JSON** export.
+- **Detached Stats for Nerds Window**: Added an **Open in Window ↗** pop-out button so Stats for Nerds runs in its own native window (`stats.html` with a lean 7.5 KB `src/stats.css`) without obstructing active pages. `⌘W` closes the focused Stats window instead of a browser tab, and `⌘⌥S` focuses or closes it when open.
+
+### Performance & Memory
+- **Universal Streaming Buffer Cap & Back-Buffer Eviction**: Tracks `MediaSource` / `ManagedMediaSource` `SourceBuffer` instances in `video_memory_saver_js` to evict already-watched video segments more than 15s behind `currentTime` (keeping 15s of instant rewind), and caps `Hls.DefaultConfig` to `maxBufferLength: 30s`, `backBufferLength: 15s`, and `maxBufferSize: 30 MB` to prevent streaming tabs from climbing steadily past 300+ MB without hurting normal playback.
+- **Universal Streaming Video Saver & WebKit Cache Trim**: Downgrades `preload="auto"` to `preload="metadata"` on paused `<video>` elements across all sites, pauses muted videos when hidden, and adds a **Trim Cache** action (`WKWebsiteDataTypeMemoryCache` flush with non-null completion block) that clears in-memory image/script caches without touching cookies or logins (also triggered automatically under memory pressure).
+- **Real macOS Memory Pressure Auto-Sleep**: Reads `kern.memorystatus_vm_pressure_level` and penalizes excessive compressed RAM (> 15% of total RAM) in `effective_free_mb` so low-RAM auto-sleep kicks in before macOS starts thrashing swap on 8 GB Macs.
+- **Lower Host Process CPU & Disk Writes**: Switched `browser_state.json` and `browser_bookmarks.json` to compact JSON, and throttled `snapshot_tab_page_state` (10s), audio polling (4s focused / 10s unfocused), and dirty history disk flushes (60s; still flushed immediately on close).
+- **Leaner Stats Polling & Accurate Tab Counts**: Live polling defaults to 4s, pauses automatically when hidden/unfocused, diff-skips unchanged `.innerHTML` writes, and excludes `about:newtab` placeholders from the active web tab count.
+
 ## [0.4.0] - 2026-12-28
 
 ### Performance & Memory

@@ -9,6 +9,7 @@ export default defineConfig({
       input: {
         main: "index.html",
         secondary: "secondary.html",
+        stats: "stats.html",
       },
     },
   },

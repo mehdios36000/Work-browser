@@ -110,6 +110,12 @@ impl UserscriptState {
         crate::sync_util::lock_or_recover(&self.snippets).clone()
     }
 
+    pub fn stats(&self) -> (usize, usize) {
+        let g = crate::sync_util::lock_or_recover(&self.snippets);
+        let total_bytes: usize = g.iter().map(|s| s.code.len()).sum();
+        (g.len(), total_bytes)
+    }
+
     pub fn save_snippet(
         &self,
         app: &AppHandle,

@@ -1143,3 +1143,472 @@ pub fn pop_tab_to_window_internal(app: &AppHandle, tab_id: &str) -> Result<(), S
     close_tab_internal(app, tab_id)
 }
 
+/// Opens (or focuses) the detached standalone "Stats for Nerds" window and closes the overlay.
+pub fn open_nerd_stats_window_internal(app: &AppHandle) -> Result<(), String> {
+    let was_overlay_stats = {
+        let state = app.state::<BrowserState>();
+        let g = crate::sync_util::lock_or_recover(&state.inner);
+        g.overlay_panel == "stats"
+    };
+    if was_overlay_stats {
+        set_overlay_panel_internal(app, "none");
+    }
+
+    if let Some(existing) = app.get_webview_window(STATS_WINDOW_LABEL) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    WebviewWindowBuilder::new(
+        app,
+        STATS_WINDOW_LABEL,
+        WebviewUrl::App("stats.html".into()),
+    )
+    .title("Stats for Nerds — Work Browser")
+    .inner_size(1080.0, 740.0)
+    .min_inner_size(680.0, 460.0)
+    .center()
+    .build()
+    .map_err(|e| format!("Failed to open Stats for Nerds window: {e}"))?;
+
+    Ok(())
+}
+
+/// Drops cached WebKit `interactionState` blobs for sleeping/closed tabs and returns freed KB.
+pub fn clear_sleeping_snapshots_internal(app: &AppHandle) -> usize {
+    let state = app.state::<BrowserState>();
+    let freed_bytes: usize = {
+        let mut g = crate::sync_util::lock_or_recover(&state.inner);
+        let awake_ids: std::collections::HashSet<String> = g
+            .tabs
+            .iter()
+            .filter(|t| t.status == TabStatus::Awake)
+            .map(|t| t.id.clone())
+            .collect();
+        let mut removed_bytes = 0usize;
+        g.tab_interaction_states.retain(|id, bytes| {
+            if awake_ids.contains(id) {
+                true
+            } else {
+                removed_bytes = removed_bytes.saturating_add(bytes.len());
+                false
+            }
+        });
+        removed_bytes
+    };
+    let freed_kb = freed_bytes.div_ceil(1024);
+    if freed_kb > 0 {
+        emit_toast(app, &format!("Cleared {freed_kb} KB of sleeping tab snapshots"));
+    }
+    freed_kb
+}
+
+/// Collects a full live memory, process, cache, workspace & settings diagnostic snapshot.
+pub async fn collect_nerd_stats_internal(
+    app: &AppHandle,
+) -> Result<crate::memory::NerdStatsReport, String> {
+    use crate::adblock::get_webview_process_pid;
+    use crate::memory::{
+        build_recommendations, read_process_metrics, read_system_memory_breakdown, CacheStats,
+        NerdStatsReport, ProcessMetrics, SessionCounters, SpecialWebviewStat, TabNerdStat,
+        WorkspaceNerdStat,
+    };
+    use std::collections::{HashMap, HashSet};
+
+    let now = now_ms();
+    let state = app.state::<BrowserState>();
+
+    let (
+        tabs,
+        active_tab_id,
+        split_tab_id,
+        workspaces,
+        settings,
+        started_at_ms,
+        total_slept_count,
+        blocked_popups_count,
+        stripped_trackers_count,
+        low_ram_active,
+        bitwarden_drawer_open,
+        bitwarden_vault_awake,
+        peek_url,
+        secondary_labels,
+        interaction_sizes,
+        interaction_total_bytes,
+        closed_tabs_count,
+        domain_zooms_count,
+    ) = {
+        let g = crate::sync_util::lock_or_recover(&state.inner);
+        let sizes: HashMap<String, usize> = g
+            .tab_interaction_states
+            .iter()
+            .map(|(k, v)| (k.clone(), v.len()))
+            .collect();
+        let total_bytes: usize = sizes.values().sum();
+        let sec_labels: Vec<(String, String)> = g
+            .secondary_windows
+            .iter()
+            .map(|(lbl, st)| (lbl.clone(), st.url.clone()))
+            .collect();
+        (
+            g.tabs.clone(),
+            g.active_tab_id.clone(),
+            g.split_tab_id.clone(),
+            g.workspaces.clone(),
+            g.settings.clone(),
+            g.started_at_ms,
+            g.total_slept_count,
+            g.blocked_popups_count,
+            g.stripped_trackers_count,
+            g.low_ram_active,
+            g.bitwarden_drawer_open,
+            g.bitwarden_vault_awake,
+            g.peek_url.clone(),
+            sec_labels,
+            sizes,
+            total_bytes,
+            g.closed_tabs.len(),
+            g.domain_zooms.len(),
+        )
+    };
+    let window_focused = state.window_focused.load(Ordering::Relaxed);
+
+    let mut webview_labels_to_probe: Vec<String> = Vec::new();
+    webview_labels_to_probe.push(CHROME_WEBVIEW_LABEL.to_string());
+    for tab in &tabs {
+        if tab.status == TabStatus::Awake && tab.url != NEWTAB_URL {
+            webview_labels_to_probe.push(tab.id.clone());
+        }
+    }
+    webview_labels_to_probe.push(BITWARDEN_WEBVIEW_LABEL.to_string());
+    webview_labels_to_probe.push(PEEK_WEBVIEW_LABEL.to_string());
+    let stats_win_open = app.get_webview_window(STATS_WINDOW_LABEL).is_some();
+    if stats_win_open {
+        webview_labels_to_probe.push(STATS_WINDOW_LABEL.to_string());
+    }
+    for (lbl, _) in &secondary_labels {
+        webview_labels_to_probe.push(format!("{lbl}-chrome"));
+        webview_labels_to_probe.push(format!("{lbl}-content"));
+    }
+
+    let (tx, rx) = std::sync::mpsc::sync_channel::<HashMap<String, i32>>(1);
+    let app_probe = app.clone();
+    app.run_on_main_thread(move || {
+        let mut pids = HashMap::new();
+        for lbl in webview_labels_to_probe {
+            if let Some(wv) = app_probe.get_webview(&lbl) {
+                if let Some(pid) = get_webview_process_pid(&wv) {
+                    pids.insert(lbl, pid);
+                }
+            }
+        }
+        let _ = tx.send(pids);
+    })
+    .map_err(|e| format!("Failed to dispatch WebView probe: {e}"))?;
+
+    let app_for_blocking = app.clone();
+    let app_version = app.package_info().version.to_string();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let label_pids = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap_or_default();
+
+        let host_pid = std::process::id() as i32;
+        let host_process = read_process_metrics(host_pid).unwrap_or(ProcessMetrics {
+            pid: host_pid,
+            ..Default::default()
+        });
+        let system_memory = read_system_memory_breakdown();
+
+        let unique_pids: HashSet<i32> = label_pids.values().copied().collect();
+        let mut pid_metrics: HashMap<i32, ProcessMetrics> = HashMap::new();
+        for pid in &unique_pids {
+            if let Some(m) = read_process_metrics(*pid) {
+                pid_metrics.insert(*pid, m);
+            }
+        }
+
+        let mut total_browser_footprint_mb = host_process.phys_footprint_mb;
+        let mut total_browser_rss_mb = host_process.rss_mb;
+        for (pid, m) in &pid_metrics {
+            if *pid != host_pid {
+                total_browser_footprint_mb += m.phys_footprint_mb;
+                total_browser_rss_mb += m.rss_mb;
+            }
+        }
+        let unique_web_process_count = unique_pids.iter().filter(|p| **p != host_pid).count();
+
+        let ws_names: HashMap<String, String> = workspaces
+            .iter()
+            .map(|w| (w.id.clone(), w.name.clone()))
+            .collect();
+
+        // Count how many awake tabs share each WebContent PID
+        let mut pid_tab_counts: HashMap<i32, usize> = HashMap::new();
+        for tab in &tabs {
+            if tab.status == TabStatus::Awake && tab.url != NEWTAB_URL {
+                if let Some(&pid) = label_pids.get(&tab.id) {
+                    *pid_tab_counts.entry(pid).or_insert(0) += 1;
+                }
+            }
+        }
+
+        let mut tab_stats: Vec<TabNerdStat> = tabs
+            .iter()
+            .map(|t| {
+                let is_awake_web = t.status == TabStatus::Awake && t.url != NEWTAB_URL;
+                let web_pid = if is_awake_web {
+                    label_pids.get(&t.id).copied()
+                } else {
+                    None
+                };
+                let shared_pid = web_pid
+                    .and_then(|p| pid_tab_counts.get(&p))
+                    .is_some_and(|&c| c > 1);
+                let process = web_pid.and_then(|p| pid_metrics.get(&p).cloned());
+                let host = if t.url == NEWTAB_URL {
+                    "about:newtab".to_string()
+                } else {
+                    Url::parse(&t.url)
+                        .ok()
+                        .and_then(|u| u.host_str().map(|h| h.to_string()))
+                        .unwrap_or_else(|| t.url.clone())
+                };
+                TabNerdStat {
+                    id: t.id.clone(),
+                    title: t.title.clone(),
+                    url: t.url.clone(),
+                    host,
+                    workspace_id: t.workspace_id.clone(),
+                    workspace_name: ws_names
+                        .get(&t.workspace_id)
+                        .cloned()
+                        .unwrap_or_else(|| t.workspace_id.clone()),
+                    status: match t.status {
+                        TabStatus::Awake => "awake".to_string(),
+                        TabStatus::Sleeping => "sleeping".to_string(),
+                    },
+                    is_active: active_tab_id.as_deref() == Some(t.id.as_str()),
+                    is_split: split_tab_id.as_deref() == Some(t.id.as_str()),
+                    pinned: t.pinned,
+                    keep_awake: t.keep_awake,
+                    playing_audio: t.playing_audio,
+                    muted: t.muted,
+                    private: t.private,
+                    reader_mode: t.reader_mode,
+                    yt_lite_mode: t.yt_lite_mode,
+                    zoom: t.zoom,
+                    idle_secs: now.saturating_sub(t.last_active_ms) / 1000,
+                    interaction_state_kb: interaction_sizes
+                        .get(&t.id)
+                        .copied()
+                        .unwrap_or(0) as f64
+                        / 1024.0,
+                    web_pid,
+                    shared_pid,
+                    process,
+                }
+            })
+            .collect();
+
+        tab_stats.sort_by(|a, b| {
+            let a_awake = a.status == "awake";
+            let b_awake = b.status == "awake";
+            match b_awake.cmp(&a_awake) {
+                std::cmp::Ordering::Equal => {
+                    if a_awake {
+                        let af = a.process.as_ref().map(|p| p.phys_footprint_mb).unwrap_or(0.0);
+                        let bf = b.process.as_ref().map(|p| p.phys_footprint_mb).unwrap_or(0.0);
+                        bf.partial_cmp(&af).unwrap_or(std::cmp::Ordering::Equal)
+                    } else {
+                        a.idle_secs.cmp(&b.idle_secs)
+                    }
+                }
+                other => other,
+            }
+        });
+
+        let mut special_webviews: Vec<SpecialWebviewStat> = Vec::new();
+        let chrome_pid = label_pids.get(CHROME_WEBVIEW_LABEL).copied();
+        special_webviews.push(SpecialWebviewStat {
+            label: CHROME_WEBVIEW_LABEL.to_string(),
+            kind: "Chrome UI".to_string(),
+            status: "awake".to_string(),
+            detail: "Main browser toolbar, tabs & overlays".to_string(),
+            pid: chrome_pid,
+            process: chrome_pid.and_then(|p| pid_metrics.get(&p).cloned()),
+        });
+
+        let bw_pid = label_pids.get(BITWARDEN_WEBVIEW_LABEL).copied();
+        let bw_mb = bw_pid
+            .and_then(|p| pid_metrics.get(&p))
+            .map(|m| m.phys_footprint_mb)
+            .unwrap_or(0.0);
+        let bw_awake = bitwarden_vault_awake || bw_pid.is_some();
+        special_webviews.push(SpecialWebviewStat {
+            label: BITWARDEN_WEBVIEW_LABEL.to_string(),
+            kind: "Bitwarden Vault".to_string(),
+            status: if bw_awake {
+                if bitwarden_drawer_open {
+                    "open".to_string()
+                } else {
+                    "resident".to_string()
+                }
+            } else {
+                "sleeping".to_string()
+            },
+            detail: if bw_awake && !bitwarden_drawer_open {
+                "Hidden drawer kept warm in memory".to_string()
+            } else {
+                settings.bitwarden_url.clone()
+            },
+            pid: bw_pid,
+            process: bw_pid.and_then(|p| pid_metrics.get(&p).cloned()),
+        });
+
+        let peek_pid = label_pids.get(PEEK_WEBVIEW_LABEL).copied();
+        if peek_url.is_some() || peek_pid.is_some() {
+            special_webviews.push(SpecialWebviewStat {
+                label: PEEK_WEBVIEW_LABEL.to_string(),
+                kind: "Peek Preview".to_string(),
+                status: "open".to_string(),
+                detail: peek_url.clone().unwrap_or_default(),
+                pid: peek_pid,
+                process: peek_pid.and_then(|p| pid_metrics.get(&p).cloned()),
+            });
+        }
+
+        if stats_win_open {
+            let s_pid = label_pids.get(STATS_WINDOW_LABEL).copied();
+            special_webviews.push(SpecialWebviewStat {
+                label: STATS_WINDOW_LABEL.to_string(),
+                kind: "Stats Window".to_string(),
+                status: "open".to_string(),
+                detail: "Detached Stats for Nerds window".to_string(),
+                pid: s_pid,
+                process: s_pid.and_then(|p| pid_metrics.get(&p).cloned()),
+            });
+        }
+
+        for (lbl, url) in &secondary_labels {
+            let c_lbl = format!("{lbl}-content");
+            let c_pid = label_pids.get(&c_lbl).copied();
+            special_webviews.push(SpecialWebviewStat {
+                label: c_lbl,
+                kind: "Secondary Window".to_string(),
+                status: "awake".to_string(),
+                detail: url.clone(),
+                pid: c_pid,
+                process: c_pid.and_then(|p| pid_metrics.get(&p).cloned()),
+            });
+        }
+
+        let workspace_stats: Vec<WorkspaceNerdStat> = workspaces
+            .iter()
+            .map(|w| {
+                let total_tabs = tabs.iter().filter(|t| t.workspace_id == w.id).count();
+                let awake_tabs = tabs
+                    .iter()
+                    .filter(|t| t.workspace_id == w.id && t.status == TabStatus::Awake && t.url != NEWTAB_URL)
+                    .count();
+                let sleeping_tabs = tabs
+                    .iter()
+                    .filter(|t| t.workspace_id == w.id && t.status == TabStatus::Sleeping)
+                    .count();
+                WorkspaceNerdStat {
+                    id: w.id.clone(),
+                    name: w.name.clone(),
+                    isolated_profile: w.isolated_profile,
+                    total_tabs,
+                    awake_tabs,
+                    sleeping_tabs,
+                }
+            })
+            .collect();
+
+        let (history_entries, history_max, history_bytes) = app_for_blocking
+            .try_state::<HistoryState>()
+            .map(|h| h.stats(&app_for_blocking))
+            .unwrap_or((0, 0, 0));
+        let (bookmarks_count, bookmarks_max, bookmarks_bytes) = app_for_blocking
+            .try_state::<BookmarkState>()
+            .map(|b| b.stats(&app_for_blocking))
+            .unwrap_or((0, 0, 0));
+        let (sponsorblock_videos, sponsorblock_segments) = app_for_blocking
+            .try_state::<crate::sponsorblock::SponsorBlockCache>()
+            .map(|s| s.stats())
+            .unwrap_or((0, 0));
+        let (userscripts_count, userscripts_bytes) = app_for_blocking
+            .try_state::<UserscriptState>()
+            .map(|u| u.stats())
+            .unwrap_or((0, 0));
+
+        let caches = CacheStats {
+            interaction_state_count: interaction_sizes.len(),
+            interaction_state_kb: interaction_total_bytes as f64 / 1024.0,
+            history_entries,
+            history_max,
+            history_disk_kb: history_bytes as f64 / 1024.0,
+            bookmarks_count,
+            bookmarks_max,
+            bookmarks_disk_kb: bookmarks_bytes as f64 / 1024.0,
+            sponsorblock_videos,
+            sponsorblock_segments,
+            userscripts_count,
+            userscripts_kb: userscripts_bytes as f64 / 1024.0,
+            closed_tabs_count,
+            domain_zooms_count,
+        };
+
+        let session = SessionCounters {
+            total_slept_count,
+            blocked_popups_count,
+            stripped_trackers_count,
+            low_ram_active,
+            low_ram_threshold_mb: settings.low_ram_sleep_mb,
+            max_awake_tabs: settings.max_awake_tabs,
+            idle_sleep_minutes: settings.idle_sleep_minutes,
+            window_focused,
+            adblock_enabled: settings.adblock_enabled,
+            youtube_adblock_enabled: settings.youtube_adblock_enabled,
+            sponsorblock_enabled: settings.sponsorblock_enabled,
+            video_memory_saver: settings.video_memory_saver,
+            video_max_quality: settings.video_max_quality.clone(),
+            video_block_60fps: settings.video_block_60fps,
+            background_tabs_open_sleeping: settings.background_tabs_open_sleeping,
+            sleep_on_startup: settings.sleep_on_startup,
+        };
+
+        let recommendations = build_recommendations(
+            &tab_stats,
+            system_memory.as_ref(),
+            bw_awake && !bitwarden_drawer_open,
+            bw_mb,
+            &caches,
+            &session,
+        );
+
+        Ok(NerdStatsReport {
+            timestamp_ms: now,
+            uptime_secs: now.saturating_sub(started_at_ms) / 1000,
+            app_version,
+            host_process,
+            total_browser_footprint_mb,
+            total_browser_rss_mb,
+            unique_web_process_count,
+            system_memory,
+            tabs: tab_stats,
+            special_webviews,
+            workspaces: workspace_stats,
+            caches,
+            session,
+            recommendations,
+        })
+    })
+    .await
+    .map_err(|e| format!("Stats task failed: {e}"))?
+}
+

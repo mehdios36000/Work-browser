@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { buildPaletteItems, fuzzyScore, type PaletteItem } from "./palette";
+import { mountNerdStats } from "./nerd-stats";
 import {
   computeDrawerWidth,
   formatBytes,
@@ -180,6 +181,7 @@ const viewPalette = document.getElementById("view-palette") as HTMLElement;
 const viewSleeping = document.getElementById("view-sleeping") as HTMLElement;
 const viewBitwarden = document.getElementById("view-bitwarden") as HTMLElement;
 const viewSettings = document.getElementById("view-settings") as HTMLElement;
+const viewStats = document.getElementById("view-stats") as HTMLElement;
 
 const paletteInput = document.getElementById("palette-input") as HTMLInputElement;
 const paletteListEl = document.getElementById("palette-list") as HTMLDivElement;
@@ -998,10 +1000,12 @@ function renderSurface(snap: BrowserSnapshot): void {
   const showSettings = snap.overlay_panel === "settings";
   const showBitwarden = snap.overlay_panel === "bitwarden";
   const showPalette = snap.overlay_panel === "palette";
+  const showStats = snap.overlay_panel === "stats";
   const showNewTab =
     !showSettings &&
     !showBitwarden &&
     !showPalette &&
+    !showStats &&
     !showPeek &&
     !hasSplit &&
     (!active || active.url === NEWTAB_URL);
@@ -1009,15 +1013,17 @@ function renderSurface(snap: BrowserSnapshot): void {
     !showSettings &&
     !showBitwarden &&
     !showPalette &&
+    !showStats &&
     !showPeek &&
     !hasSplit &&
     Boolean(active && active.url !== NEWTAB_URL && active.status === "sleeping");
 
-  const anySurface = showSettings || showBitwarden || showPalette || showNewTab || showSleeping;
+  const anySurface = showSettings || showBitwarden || showPalette || showStats || showNewTab || showSleeping;
   viewportSurface.classList.toggle("hidden", !anySurface);
   viewSettings.classList.toggle("hidden", !showSettings);
   viewBitwarden.classList.toggle("hidden", !showBitwarden);
   viewPalette.classList.toggle("hidden", !showPalette);
+  viewStats.classList.toggle("hidden", !showStats);
   viewNewtab.classList.toggle("hidden", !showNewTab);
   viewSleeping.classList.toggle("hidden", !showSleeping);
 
@@ -1626,6 +1632,14 @@ function render(snap: BrowserSnapshot): void {
     paletteSelectedIdx = 0;
     void refreshPaletteList();
     requestAnimationFrame(() => paletteInput.focus());
+  }
+  if (snap.overlay_panel === "stats") {
+    if (prevPanel !== "stats") {
+      void nerdStatsController.refresh();
+    }
+    nerdStatsController.startPolling();
+  } else {
+    nerdStatsController.stopPolling();
   }
 }
 
@@ -2570,12 +2584,27 @@ document.querySelectorAll<HTMLButtonElement>(".settings-nav-btn").forEach((btn) 
   });
 });
 
-// Clicking RAM pill directly sleeps idle tabs (replaces redundant Sleep Idle button)
+// Clicking RAM pill opens Stats for Nerds (⌘⌥S)
 ramPillEl.style.cursor = "pointer";
-ramPillEl.title = "Click to sleep all inactive tabs now (⌘⇧S)";
-ramPillEl.addEventListener("click", async () => {
-  const count = await invoke<number>("sleep_all_inactive");
-  showToast(count > 0 ? `Slept ${count} inactive tab${count === 1 ? "" : "s"}` : "No idle tabs to sleep");
+ramPillEl.title = "Active WebViews & RAM — Click or press ⌘⌥S for Stats for Nerds";
+const toggleStatsPanel = (): void => {
+  const next = currentState?.overlay_panel === "stats" ? "none" : "stats";
+  void invoke("set_overlay_panel", { panel: next });
+};
+ramPillEl.addEventListener("click", toggleStatsPanel);
+ramPillEl.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    toggleStatsPanel();
+  }
+});
+
+// ─── Stats for Nerds (⌘⌥S) ───
+const nerdStatsController = mountNerdStats(viewStats, {
+  mode: "overlay",
+  onToast: (msg) => showToast(msg),
+  onClose: () => void invoke("set_overlay_panel", { panel: "none" }),
+  onPopOut: () => void invoke("open_nerd_stats_window"),
 });
 
 async function refreshChromeProfiles(): Promise<void> {

@@ -23,6 +23,14 @@ pub struct SponsorBlockCache {
     inner: Arc<Mutex<CacheInner>>,
 }
 
+impl SponsorBlockCache {
+    pub fn stats(&self) -> (usize, usize) {
+        let g = crate::sync_util::lock_or_recover(&self.inner);
+        let segs: usize = g.segments.values().map(|v| v.len()).sum();
+        (g.segments.len(), segs)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct RawHashEntry {
     #[serde(rename = "videoID")]

@@ -32,15 +32,17 @@ use crate::persistence::{BrowserSettings, TabStatus};
 use crate::sponsorblock::SponsorBlockCache;
 use crate::tabs::{
     add_quick_link_internal, adjust_playback_rate_internal, adjust_zoom_internal, background_tick,
-    close_other_tabs_internal, close_peek_internal, close_tab_internal,
-    close_tabs_to_right_internal, copy_active_url_internal, create_tab_internal,
+    clear_sleeping_snapshots_internal, close_other_tabs_internal, close_peek_internal,
+    close_tab_internal, close_tabs_to_right_internal, collect_nerd_stats_internal,
+    copy_active_url_internal, create_tab_internal,
     create_tab_with_options_internal, create_workspace_internal, cycle_tab_internal,
     cycle_workspace_internal, delete_workspace_internal, dismiss_download_internal,
     dismiss_focus_notice_internal, duplicate_tab_internal, emit_toast, ensure_tab_webview,
     eval_on_active_tab, find_in_page_internal, focused_secondary_window_label,
     media_control_tab_internal, move_tab_to_workspace_internal, nav_action_internal,
     navigate_active_internal, now_ms, open_devtools_active_internal, open_download_internal,
-    open_google_account_internal, open_peek_internal, open_secondary_window_internal,
+    open_google_account_internal, open_nerd_stats_window_internal, open_peek_internal,
+    open_secondary_window_internal,
     pop_tab_to_window_internal, promote_peek_internal, remove_quick_link_internal,
     rename_workspace_internal, reopen_closed_tab_internal, reorder_tab_internal,
     reveal_download_internal, sec_close_window_internal, sec_copy_url_internal,
@@ -60,7 +62,7 @@ use crate::tabs::{
     toggle_split_view_internal, toggle_workspace_isolated_internal, toggle_youtube_lite_internal,
     update_settings_internal,
     BrowserSnapshot, BrowserState, SecondaryWindowState, CHROME_HEIGHT, CHROME_WEBVIEW_LABEL,
-    MAIN_WINDOW_LABEL, NEWTAB_URL,
+    MAIN_WINDOW_LABEL, NEWTAB_URL, STATS_WINDOW_LABEL,
 };
 use crate::userscripts::{userscripts_dir, UserSnippet, UserscriptState};
 use std::time::Duration;
@@ -709,6 +711,27 @@ fn open_devtools_active_tab(app: AppHandle) {
 }
 
 #[tauri::command]
+async fn get_nerd_stats(app: AppHandle) -> Result<crate::memory::NerdStatsReport, String> {
+    collect_nerd_stats_internal(&app).await
+}
+
+#[tauri::command]
+fn clear_sleeping_snapshots(app: AppHandle) -> usize {
+    clear_sleeping_snapshots_internal(&app)
+}
+
+#[tauri::command]
+fn open_nerd_stats_window(app: AppHandle) -> Result<(), String> {
+    open_nerd_stats_window_internal(&app)
+}
+
+#[tauri::command]
+fn flush_memory_cache(app: AppHandle) {
+    crate::adblock::flush_webkit_memory_cache(&app);
+    emit_toast(&app, "Trimmed WebKit in-memory cache");
+}
+
+#[tauri::command]
 fn toggle_keep_awake_tab(app: AppHandle, tab_id: String) {
     toggle_keep_awake_tab_internal(&app, &tab_id);
 }
@@ -953,6 +976,9 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry
     let open_devtools_item = MenuItemBuilder::with_id("open-devtools", "Web Inspector")
         .accelerator("CmdOrCtrl+Alt+I")
         .build(app)?;
+    let toggle_stats_item = MenuItemBuilder::with_id("toggle-stats", "Stats for Nerds")
+        .accelerator("CmdOrCtrl+Alt+S")
+        .build(app)?;
 
     let view_submenu = SubmenuBuilder::new(app, "View")
         .item(&zoom_in)
@@ -965,6 +991,7 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry
         .item(&toggle_hints_item)
         .item(&toggle_split)
         .item(&open_devtools_item)
+        .item(&toggle_stats_item)
         .separator()
         .item(&speed_up)
         .item(&speed_down)
@@ -1093,6 +1120,12 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
             let _ = open_secondary_window_internal(app, None);
         }
         "close-tab" => {
+            if let Some(stats_win) = app.get_webview_window(STATS_WINDOW_LABEL) {
+                if stats_win.is_focused().unwrap_or(false) {
+                    let _ = stats_win.close();
+                    return;
+                }
+            }
             let state = app.state::<BrowserState>();
             let active = {
                 let g = crate::sync_util::lock_or_recover(&state.inner);
@@ -1126,6 +1159,31 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
         }
         "bw-quick-autofill" => quick_autofill_internal(app),
         "open-devtools" => open_devtools_active_internal(app),
+        "toggle-stats" => {
+            if let Some(stats_win) = app.get_webview_window(STATS_WINDOW_LABEL) {
+                if stats_win.is_focused().unwrap_or(false) {
+                    let _ = stats_win.close();
+                } else {
+                    let _ = stats_win.unminimize();
+                    let _ = stats_win.show();
+                    let _ = stats_win.set_focus();
+                }
+                return;
+            }
+            let state = app.state::<BrowserState>();
+            let is_stats = {
+                let g = crate::sync_util::lock_or_recover(&state.inner);
+                g.overlay_panel == "stats"
+            };
+            if is_stats {
+                set_overlay_panel_internal(app, "none");
+            } else {
+                set_overlay_panel_internal(app, "stats");
+                if let Some(chrome) = app.get_webview(CHROME_WEBVIEW_LABEL) {
+                    let _ = chrome.set_focus();
+                }
+            }
+        }
         "toggle-bookmark" => toggle_bookmark_active_internal(app),
         "toggle-bookmarks-bar" => toggle_bookmarks_bar_internal(app),
         "copy-url" => copy_active_url_internal(app),
@@ -1304,6 +1362,10 @@ pub fn run() {
             bw_quick_autofill_active_tab,
             bw_copy_field,
             open_devtools_active_tab,
+            get_nerd_stats,
+            clear_sleeping_snapshots,
+            open_nerd_stats_window,
+            flush_memory_cache,
             toggle_keep_awake_tab,
             reorder_tab,
             duplicate_tab,

@@ -855,6 +855,109 @@ pub fn video_memory_saver_js(enabled: bool, max_quality: &str, block_60fps: bool
     }};
   }} catch (_) {{}}
 
+  // Universal streaming memory saver: prevent hidden/paused videos from preloading full buffers
+  function trimGenericVideos() {{
+    const cfg = getCfg();
+    if (!cfg.enabled) return;
+    const vids = document.querySelectorAll('video');
+    for (let i = 0; i < vids.length; i++) {{
+      const v = vids[i];
+      if (v.paused && v.getAttribute('preload') === 'auto') {{
+        v.setAttribute('preload', 'metadata');
+      }}
+    }}
+  }}
+  if (document.readyState === 'loading') {{
+    document.addEventListener('DOMContentLoaded', trimGenericVideos, {{ once: true }});
+  }} else {{
+    trimGenericVideos();
+  }}
+  document.addEventListener('visibilitychange', () => {{
+    if (!document.hidden || !getCfg().enabled) return;
+    const vids = document.querySelectorAll('video');
+    for (let i = 0; i < vids.length; i++) {{
+      const v = vids[i];
+      if (!v.paused && v.muted) {{
+        try {{ v.pause(); }} catch (_) {{}}
+      }}
+    }}
+  }}, {{ passive: true }});
+
+  // Safe streaming buffer cap: evict watched MSE back-buffer > 15s behind currentTime
+  // and gently cap HLS.js defaults (30s forward / 15s back / 30 MB max buffer).
+  const trackedBuffers = [];
+  function trackSourceBuffer(ms, sb) {{
+    if (!sb) return sb;
+    if (trackedBuffers.length >= 12) trackedBuffers.shift();
+    trackedBuffers.push(sb);
+    try {{
+      ms.addEventListener('sourceclose', () => {{
+        const idx = trackedBuffers.indexOf(sb);
+        if (idx >= 0) trackedBuffers.splice(idx, 1);
+      }}, {{ once: true }});
+    }} catch (_) {{}}
+    return sb;
+  }}
+
+  function wrapAddSourceBuffer(Ctor) {{
+    try {{
+      if (!Ctor || !Ctor.prototype || typeof Ctor.prototype.addSourceBuffer !== 'function') return;
+      const origAdd = Ctor.prototype.addSourceBuffer;
+      Ctor.prototype.addSourceBuffer = function(mime) {{
+        const sb = origAdd.call(this, mime);
+        return trackSourceBuffer(this, sb);
+      }};
+    }} catch (_) {{}}
+  }}
+  wrapAddSourceBuffer(window.MediaSource);
+  wrapAddSourceBuffer(window.ManagedMediaSource);
+
+  let hlsTuned = false;
+  function tuneHlsDefaults() {{
+    if (hlsTuned || !getCfg().enabled) return;
+    try {{
+      const dc = window.Hls && window.Hls.DefaultConfig;
+      if (!dc) return;
+      if (typeof dc.maxBufferLength !== 'number' || dc.maxBufferLength > 30) dc.maxBufferLength = 30;
+      if (typeof dc.maxMaxBufferLength !== 'number' || dc.maxMaxBufferLength > 30) dc.maxMaxBufferLength = 30;
+      if (typeof dc.backBufferLength !== 'number' || dc.backBufferLength > 15) dc.backBufferLength = 15;
+      if (typeof dc.maxBufferSize !== 'number' || dc.maxBufferSize > 30 * 1000 * 1000) dc.maxBufferSize = 30 * 1000 * 1000;
+      hlsTuned = true;
+    }} catch (_) {{}}
+  }}
+  if (document.readyState === 'loading') {{
+    document.addEventListener('DOMContentLoaded', tuneHlsDefaults, {{ once: true }});
+  }} else {{
+    tuneHlsDefaults();
+  }}
+  window.addEventListener('load', tuneHlsDefaults, {{ once: true }});
+
+  setInterval(() => {{
+    if (!getCfg().enabled) return;
+    if (!hlsTuned) tuneHlsDefaults();
+    if (trackedBuffers.length === 0) return;
+    const vids = document.querySelectorAll('video');
+    let activeTime = 0;
+    for (let i = 0; i < vids.length; i++) {{
+      const ct = vids[i].currentTime || 0;
+      if (ct > activeTime) activeTime = ct;
+    }}
+    if (activeTime <= 20) return;
+    const evictBefore = activeTime - 15;
+    for (let i = trackedBuffers.length - 1; i >= 0; i--) {{
+      const sb = trackedBuffers[i];
+      try {{
+        if (!sb || sb.updating || !sb.buffered || sb.buffered.length === 0) continue;
+        const start = sb.buffered.start(0);
+        if (evictBefore - start >= 10) {{
+          sb.remove(start, evictBefore);
+        }}
+      }} catch (_) {{
+        trackedBuffers.splice(i, 1);
+      }}
+    }}
+  }}, 8000);
+
   if (!isYt) return;
 
   // 2. YouTube adaptiveFormats quality cap & 60fps filter + inline hover preview stripping
@@ -1872,6 +1975,32 @@ mod macos {
         });
     }
 
+    /// Reads the macOS WebContent process PID backing a WKWebView via `_webProcessIdentifier`
+    /// (verified safely via `respondsToSelector:`). Must be called on the main thread.
+    pub fn get_web_process_pid(webview: &tauri::Webview) -> Option<i32> {
+        use std::sync::atomic::{AtomicI32, Ordering};
+        use std::sync::Arc;
+        let out = Arc::new(AtomicI32::new(0));
+        let out_cb = out.clone();
+        let _ = webview.with_webview(move |platform_wv| unsafe {
+            use objc2::runtime::{AnyObject, Bool};
+            use objc2::{msg_send, sel};
+
+            let wk_ptr: *mut AnyObject = platform_wv.inner().cast();
+            if wk_ptr.is_null() {
+                return;
+            }
+            let has_sel: Bool =
+                msg_send![wk_ptr, respondsToSelector: sel!(_webProcessIdentifier)];
+            if has_sel.as_bool() {
+                let pid: i32 = msg_send![wk_ptr, _webProcessIdentifier];
+                out_cb.store(pid, Ordering::Relaxed);
+            }
+        });
+        let pid = out.load(Ordering::Relaxed);
+        if pid > 0 { Some(pid) } else { None }
+    }
+
     /// Loads a URL in a WKWebView with an explicit HTTP `Referer` header (required by YouTube `/embed/`).
     pub fn navigate_with_referer(webview: &tauri::Webview, url: &str, referer: &str) {
         let url_owned = url.to_string();
@@ -1914,6 +2043,43 @@ mod macos {
                 if let Some(wv) = app_clone.get_webview(&id) {
                     apply_to_webview(&wv, general_enabled, youtube_enabled);
                 }
+            }
+        });
+    }
+
+    /// Removes WebKit's in-memory cache (`WKWebsiteDataTypeMemoryCache`) from the default
+    /// persistent data store without touching cookies, localStorage, IndexedDB, or logins.
+    pub fn flush_memory_cache(app: &AppHandle) {
+        let _ = app.run_on_main_thread(move || {
+            let Some(mtm) = MainThreadMarker::new() else {
+                return;
+            };
+            let store = unsafe { objc2_web_kit::WKWebsiteDataStore::defaultDataStore(mtm) };
+            unsafe {
+                use objc2::runtime::{AnyObject, Bool};
+                use objc2::{class, msg_send, sel};
+
+                let store_obj: *const AnyObject = &*store as *const _ as *const AnyObject;
+                let can_remove: Bool = msg_send![
+                    store_obj,
+                    respondsToSelector: sel!(removeDataOfTypes:modifiedSince:completionHandler:)
+                ];
+                if !can_remove.as_bool() {
+                    return;
+                }
+                let cache_type = NSString::from_str("WKWebsiteDataTypeMemoryCache");
+                let types: *mut AnyObject = msg_send![class!(NSSet), setWithObject: &*cache_type];
+                let since: *mut AnyObject = msg_send![class!(NSDate), distantPast];
+                if types.is_null() || since.is_null() {
+                    return;
+                }
+                let block = RcBlock::new(|| {});
+                let _: () = msg_send![
+                    store_obj,
+                    removeDataOfTypes: types,
+                    modifiedSince: since,
+                    completionHandler: &*block
+                ];
             }
         });
     }
@@ -2151,6 +2317,13 @@ pub fn query_webview_playing_audio(webview: &tauri::Webview, tab_id: String, app
     let _ = (webview, tab_id, app);
 }
 
+pub fn flush_webkit_memory_cache(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    macos::flush_memory_cache(app);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
 pub fn set_webview_muted(webview: &tauri::Webview, muted: bool) {
     #[cfg(target_os = "macos")]
     macos::set_tab_muted(webview, muted);
@@ -2163,6 +2336,18 @@ pub fn set_webview_media_suspended(webview: &tauri::Webview, suspended: bool) {
     macos::set_media_suspended(webview, suspended);
     #[cfg(not(target_os = "macos"))]
     let _ = (webview, suspended);
+}
+
+pub fn get_webview_process_pid(webview: &tauri::Webview) -> Option<i32> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::get_web_process_pid(webview)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = webview;
+        None
+    }
 }
 
 pub fn navigate_webview_with_referer(webview: &tauri::Webview, url: &str, referer: &str) {
@@ -2283,6 +2468,9 @@ mod tests {
         assert!(js.contains("maxQuality: \"1080p\""));
         assert!(js.contains("block60fps: true"));
         assert!(js.contains("MediaSource.isTypeSupported"));
+        assert!(js.contains("addSourceBuffer"));
+        assert!(js.contains("backBufferLength"));
+        assert!(js.contains("maxBufferLength"));
     }
 
     #[test]

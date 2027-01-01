@@ -1,5 +1,5 @@
 export type TabStatus = "awake" | "sleeping";
-export type OverlayPanel = "none" | "settings" | "bitwarden" | "palette";
+export type OverlayPanel = "none" | "settings" | "bitwarden" | "palette" | "stats";
 
 export interface Workspace {
   id: string;
@@ -179,6 +179,134 @@ export interface MemoryStats {
   total_slept_count: number;
   blocked_popups_count: number;
   stripped_trackers_count: number;
+}
+
+export interface ProcessMetrics {
+  pid: number;
+  phys_footprint_mb: number;
+  rss_mb: number;
+  wired_mb: number;
+  threads: number;
+  cpu_time_secs: number;
+  pageins: number;
+  disk_read_mb: number;
+  disk_write_mb: number;
+}
+
+export interface SystemMemoryBreakdown {
+  total_ram_mb: number;
+  available_mb: number;
+  active_mb: number;
+  wired_mb: number;
+  compressed_mb: number;
+  pageouts: number;
+  swapins: number;
+  swapouts: number;
+  pressure_level: number | null;
+}
+
+export interface TabNerdStat {
+  id: string;
+  title: string;
+  url: string;
+  host: string;
+  workspace_id: string;
+  workspace_name: string;
+  status: TabStatus | string;
+  is_active: boolean;
+  is_split: boolean;
+  pinned: boolean;
+  keep_awake: boolean;
+  playing_audio: boolean;
+  muted: boolean;
+  private: boolean;
+  reader_mode: boolean;
+  yt_lite_mode: boolean;
+  zoom: number;
+  idle_secs: number;
+  interaction_state_kb: number;
+  web_pid: number | null;
+  shared_pid: boolean;
+  process: ProcessMetrics | null;
+}
+
+export interface SpecialWebviewStat {
+  label: string;
+  kind: string;
+  status: string;
+  detail: string;
+  pid: number | null;
+  process: ProcessMetrics | null;
+}
+
+export interface WorkspaceNerdStat {
+  id: string;
+  name: string;
+  isolated_profile: boolean;
+  total_tabs: number;
+  awake_tabs: number;
+  sleeping_tabs: number;
+}
+
+export interface CacheStats {
+  interaction_state_count: number;
+  interaction_state_kb: number;
+  history_entries: number;
+  history_max: number;
+  history_disk_kb: number;
+  bookmarks_count: number;
+  bookmarks_max: number;
+  bookmarks_disk_kb: number;
+  sponsorblock_videos: number;
+  sponsorblock_segments: number;
+  userscripts_count: number;
+  userscripts_kb: number;
+  closed_tabs_count: number;
+  domain_zooms_count: number;
+}
+
+export interface SessionCounters {
+  total_slept_count: number;
+  blocked_popups_count: number;
+  stripped_trackers_count: number;
+  low_ram_active: boolean;
+  low_ram_threshold_mb: number;
+  max_awake_tabs: number;
+  idle_sleep_minutes: number;
+  window_focused: boolean;
+  adblock_enabled: boolean;
+  youtube_adblock_enabled: boolean;
+  sponsorblock_enabled: boolean;
+  video_memory_saver: boolean;
+  video_max_quality: string;
+  video_block_60fps: boolean;
+  background_tabs_open_sleeping: boolean;
+  sleep_on_startup: boolean;
+}
+
+export interface OptimizationTip {
+  severity: "high" | "medium" | "info" | string;
+  title: string;
+  detail: string;
+  action_id: string | null;
+  action_label: string | null;
+}
+
+export interface NerdStatsReport {
+  timestamp_ms: number;
+  uptime_secs: number;
+  app_version: string;
+  host_process: ProcessMetrics;
+  total_browser_footprint_mb: number;
+  total_browser_rss_mb: number;
+  unique_web_process_count: number;
+  system_memory: SystemMemoryBreakdown | null;
+  tabs: TabNerdStat[];
+  special_webviews: SpecialWebviewStat[];
+  workspaces: WorkspaceNerdStat[];
+  caches: CacheStats;
+  session: SessionCounters;
+  recommendations: OptimizationTip[];
 }
 
 export interface BrowserSnapshot {

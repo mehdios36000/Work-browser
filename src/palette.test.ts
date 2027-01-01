@@ -132,4 +132,9 @@ describe("palette", () => {
     expect(items.some((i) => i.badgeKind === "bookmark" && i.title === "Tauri Guide")).toBe(true);
     expect(items.some((i) => i.badgeKind === "history" && i.title === "Tauri Docs")).toBe(true);
   });
+
+  it("surfaces Stats for Nerds action when searching nerd stats", () => {
+    const items = buildPaletteItems(sampleSnapshot, "nerd stats", [], []);
+    expect(items.some((i) => i.id === "act:nerd-stats")).toBe(true);
+  });
 });

@@ -24,7 +24,9 @@ use crate::bookmarks::BookmarkState;
 use crate::focus::{is_domain_focus_blocked, FocusSnapshot};
 use crate::hints::{link_hints_config_js, LINK_HINTS_JS, TOGGLE_LINK_HINTS_JS};
 use crate::history::HistoryState;
-use crate::memory::{read_app_rss_mb, read_macos_available_mb, MemoryStats};
+use crate::memory::{
+    is_under_memory_pressure, read_app_rss_mb, read_system_memory_breakdown, MemoryStats,
+};
 use crate::persistence::{
     default_workspaces, load_state, save_state, workspace_data_store_id, BrowserSettings,
     ClosedTab, PersistedState, QuickLink, TabInfo, TabStatus, Workspace, DEFAULT_WORKSPACE_ID,
@@ -50,6 +52,7 @@ pub const MAIN_WINDOW_LABEL: &str = "main";
 pub const CHROME_WEBVIEW_LABEL: &str = "chrome";
 pub const BITWARDEN_WEBVIEW_LABEL: &str = "bitwarden-vault";
 pub const PEEK_WEBVIEW_LABEL: &str = "peek-preview";
+pub const STATS_WINDOW_LABEL: &str = "nerd-stats";
 pub const CHROME_HEIGHT: f64 = 78.0;
 pub const SECONDARY_CHROME_HEIGHT: f64 = 44.0;
 pub const BOOKMARKS_BAR_HEIGHT: f64 = 28.0;
@@ -182,6 +185,7 @@ pub struct BrowserInner {
     pub secondary_windows: HashMap<String, SecondaryWindowState>,
     pub cached_app_rss_mb: f64,
     pub cached_system_free_mb: Option<f64>,
+    pub started_at_ms: u64,
 }
 
 #[derive(Clone)]
@@ -334,6 +338,7 @@ impl BrowserState {
                 secondary_windows: HashMap::new(),
                 cached_app_rss_mb: 0.0,
                 cached_system_free_mb: None,
+                started_at_ms: now,
             }
         } else {
             let first_id = "tab-1".to_string();
@@ -401,6 +406,7 @@ impl BrowserState {
                 secondary_windows: HashMap::new(),
                 cached_app_rss_mb: 0.0,
                 cached_system_free_mb: None,
+                started_at_ms: now,
             }
         };
 
@@ -1967,7 +1973,7 @@ pub fn background_tick(app: &AppHandle, tick_num: u64) {
     let mut url_changed = false;
     let mut changed_tab_url: Option<(String, String, String, bool)> = None;
     if let Some(ref aid) = active_tab_id {
-        if is_focused && tick_num % 2 == 0 {
+        if is_focused && tick_num % 5 == 0 {
             snapshot_tab_page_state(app, aid);
         }
         if let Some(wv) = app.get_webview(aid) {
@@ -2015,8 +2021,8 @@ pub fn background_tick(app: &AppHandle, tick_num: u64) {
         }
     }
 
-    // Refresh native WebKit audio playback state (~2s when focused, ~6s when unfocused)
-    let poll_audio = is_focused || tick_num % 3 == 0;
+    // Refresh native WebKit audio playback state (~4s when focused, ~10s when unfocused)
+    let poll_audio = (is_focused && tick_num % 2 == 0) || (!is_focused && tick_num % 5 == 0);
     if poll_audio && !awake_web_ids.is_empty() {
         let app_audio = app.clone();
         let _ = app.run_on_main_thread(move || {
@@ -2033,14 +2039,16 @@ pub fn background_tick(app: &AppHandle, tick_num: u64) {
     let stats_interval = if is_focused { 3 } else { 15 };
     if tick_num % stats_interval == 0 {
         let app_rss = read_app_rss_mb();
-        let sys_free = read_macos_available_mb();
+        let breakdown = read_system_memory_breakdown();
+        let sys_free = breakdown.as_ref().map(|b| b.available_mb);
         let should_low_ram_sleep = {
             let mut g = crate::sync_util::lock_or_recover(&state.inner);
             g.cached_app_rss_mb = app_rss;
             g.cached_system_free_mb = sys_free;
             let threshold = g.settings.low_ram_sleep_mb;
-            let low = threshold > 0
-                && sys_free.is_some_and(|free_mb| free_mb < threshold as f64);
+            let low = breakdown
+                .as_ref()
+                .is_some_and(|b| is_under_memory_pressure(b, threshold));
             g.low_ram_active = low;
             low
         };
@@ -2049,12 +2057,13 @@ pub fn background_tick(app: &AppHandle, tick_num: u64) {
             let _ = app.run_on_main_thread(move || {
                 sleep_low_ram_tabs(&app_low);
             });
+            crate::adblock::flush_webkit_memory_cache(app);
         }
         stats_updated = true;
     }
 
-    // Every 5 ticks (~10s): flush dirty history to disk
-    if tick_num % 5 == 0 {
+    // Every 30 ticks (~60s): flush dirty history to disk (also flushed on WindowEvent::CloseRequested)
+    if tick_num % 30 == 0 {
         if let Some(hist) = app.try_state::<HistoryState>() {
             hist.persist_if_dirty(app);
         }

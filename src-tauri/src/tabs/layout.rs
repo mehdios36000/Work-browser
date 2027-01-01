@@ -204,6 +204,7 @@ pub fn set_overlay_panel_internal(app: &AppHandle, panel: &str) {
         "settings" => "settings",
         "bitwarden" => "bitwarden",
         "palette" => "palette",
+        "stats" => "stats",
         _ => "none",
     };
     let state = app.state::<BrowserState>();

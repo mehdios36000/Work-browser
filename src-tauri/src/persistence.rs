@@ -304,7 +304,7 @@ pub fn save_state(app: &AppHandle, state: &PersistedState) {
     let Some(path) = state_file_path(app) else {
         return;
     };
-    if let Ok(json) = serde_json::to_string_pretty(state) {
+    if let Ok(json) = serde_json::to_string(state) {
         let tmp = path.with_extension("json.tmp");
         if fs::write(&tmp, json).is_ok() {
             let _ = fs::rename(&tmp, &path);
